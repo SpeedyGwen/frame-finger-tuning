@@ -175,8 +175,13 @@ impl Monitor {
         let drv = snapshot(&dp);
         let rates = snapshot(&rp);
         let enabled = dir.join("auto.enabled").exists();
+        #[cfg(windows)]
         let driver = dir
             .join("framecurl_link/bin/win64/driver_framecurl_link.dll")
+            .is_file();
+        #[cfg(unix)]
+        let driver = dir
+            .join("framecurl_link/bin/linux64/driver_framecurl_link.so")
             .is_file();
         let running = fresh(&dp, 5) && drv.contains(" ready devices=");
         let paired = dir.join("peer.bin").is_file();
@@ -318,8 +323,8 @@ impl Monitor {
 }
 // Only read the last reported version when copying diagnostics.
 fn logged_steamvr_version() -> String {
-    if let Ok(base) = local() {
-        let meta = file(&base.join("openvr/openvrpaths.vrpath"));
+    if let Ok(vrpaths) = openvr_paths() {
+        let meta = file(&vrpaths);
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&meta) {
             if let Some(log) = json["log"][0].as_str() {
                 if let Ok(f) = fs::File::open(Path::new(log).join("vrserver.txt")) {
@@ -346,22 +351,37 @@ fn logged_steamvr_version() -> String {
 }
 fn style(ctx: &e::Context) {
     let mut f = e::FontDefinitions::default();
-    let fonts = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("Fonts");
-    for name in [
-        if language::code() == "ja" {
-            "YuGothM.ttc"
+    // Windows: the system Fonts directory. Linux: system font dirs
+    // (Noto CJK when installed, otherwise fall back to egui defaults).
+    #[cfg(windows)]
+    let font_paths: Vec<PathBuf> = {
+        let fonts = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("Fonts");
+        let names = if language::code() == "ja" {
+            vec!["YuGothM.ttc", "msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc", "msjh.ttc", "meiryo.ttc", "msgothic.ttc"]
         } else {
-            "msyh.ttc"
-        },
-        "msyh.ttc",
-        "msyh.ttf",
-        "simhei.ttf",
-        "simsun.ttc",
-        "msjh.ttc",
-        "meiryo.ttc",
-        "msgothic.ttc",
-    ] {
-        if let Ok(bytes) = fs::read(fonts.join(name)) {
+            vec!["msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc", "msjh.ttc", "meiryo.ttc", "msgothic.ttc"]
+        };
+        names.into_iter().map(|n| fonts.join(n)).collect()
+    };
+    #[cfg(not(windows))]
+    let font_paths: Vec<PathBuf> = {
+        let dirs = [
+            "/usr/share/fonts/truetype/noto",
+            "/usr/share/fonts/opentype/noto",
+            "/usr/share/fonts",
+            "/usr/local/share/fonts",
+        ];
+        let names = if language::code() == "ja" {
+            vec!["NotoSansCJKjp-Regular.otf", "NotoSansCJK-Regular.otf", "NotoSansJP-Regular.otf", "NotoSans-Regular.ttf"]
+        } else {
+            vec!["NotoSansCJKsc-Regular.otf", "NotoSansCJK-Regular.otf", "NotoSans-Regular.ttf", "DejaVuSans.ttf"]
+        };
+        dirs.iter()
+            .flat_map(|d| names.iter().map(move |n| PathBuf::from(d).join(n)))
+            .collect()
+    };
+    for path in &font_paths {
+        if let Ok(bytes) = fs::read(path) {
             f.font_data
                 .insert("cn".into(), e::FontData::from_owned(bytes).into());
             f.families
@@ -882,8 +902,8 @@ impl Desk {
                 self.record("已忘记此地址的凭据。");
                 self.note("已忘记此地址的凭据。", GREEN);
             } else {
-                self.record("无法访问 Windows 凭据管理器。");
-                self.note("无法访问 Windows 凭据管理器。", RED);
+                self.record("无法访问凭据存储。");
+                self.note("无法访问凭据存储。", RED);
             }
             return;
         }
@@ -1120,7 +1140,7 @@ impl Desk {
                     2. * ACTION_WIDTH + GAP
                 };
                 save_toggle(ui, &mut self.save, width)
-                    .on_hover_text(tr("登录成功后仅保存在此 Windows 账户。"));
+                    .on_hover_text(tr("登录成功后仅保存在当前账户。"));
                 if self.stored && button(ui, "忘记凭据", ACTION_WIDTH, false) {
                     self.start("forget");
                 }
@@ -1429,7 +1449,7 @@ impl eframe::App for Desk {
                     label(
                         ui,
                         match act {
-                            "forget"=>"仅删除当前地址保存在 Windows 中的 SSH 凭据。",
+                            "forget"=>"仅删除当前地址保存的 SSH 凭据。",
                             "pc_remove"=>"仅卸载电脑驱动与同步程序。同步会停止，保留本机配对、登录凭据和头显校准。",
                             "frame_remove"=>"将移除头显驱动并重启头显 SteamVR，串流会中断。仅保留本项目校准，清除上游旧配置。",
                             _=>"将移除双端驱动、本机配对及所选地址的凭据。头显 SteamVR 将重启并中断串流。仅保留本项目校准，清除上游旧配置。",

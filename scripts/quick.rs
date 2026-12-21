@@ -1,5 +1,5 @@
-//! GUI and command-line launcher. Windows launcher. The GUI and the legacy OpenSSH CLI share the same payload.
-#![cfg_attr(not(test), windows_subsystem = "windows")]
+//! GUI and command-line launcher. The GUI and the legacy OpenSSH CLI share the same payload.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod autostart;
 mod credentials;
 mod desktop;
@@ -43,21 +43,48 @@ use std::{
 const RELAY: &str = include_str!("send-hand.py");
 const DRIVER: &[u8] = include_bytes!(env!("FRAME_PC_DRIVER"));
 const MANIFEST: &str = r#"{"name":"framecurl_link","directory":"","alwaysActivate":true,"resourceOnly":false,"hmd_presence":[],"loadPriority":-10}"#;
+#[cfg(windows)]
 fn local() -> io::Result<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("找不到 LocalAppData"))
 }
+#[cfg(unix)]
+fn local() -> io::Result<PathBuf> {
+    if let Some(v) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(v));
+    }
+    let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("找不到 HOME"))?;
+    Ok(PathBuf::from(home).join(".local/share"))
+}
 fn pc_dir() -> io::Result<PathBuf> {
     Ok(local()?.join("FrameCurlLink"))
 }
+// OpenVR's registry file: %LOCALAPPDATA%\openvr\openvrpaths.vrpath on
+// Windows, $XDG_CONFIG_HOME/openvr/openvrpaths.vrpath (default
+// ~/.config/openvr/) on Linux.
+#[cfg(windows)]
+fn openvr_paths() -> io::Result<PathBuf> {
+    Ok(local()?.join("openvr/openvrpaths.vrpath"))
+}
+#[cfg(unix)]
+fn openvr_paths() -> io::Result<PathBuf> {
+    if let Some(v) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(v).join("openvr/openvrpaths.vrpath"));
+    }
+    let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("找不到 HOME"))?;
+    Ok(PathBuf::from(home).join(".config/openvr/openvrpaths.vrpath"))
+}
 fn reg() -> io::Result<PathBuf> {
-    let raw = fs::read_to_string(local()?.join("openvr/openvrpaths.vrpath"))?;
+    let raw = fs::read_to_string(openvr_paths()?)?;
     let config: serde_json::Value = serde_json::from_str(&raw)?;
     let path = config["runtime"][0]
         .as_str()
         .ok_or_else(|| io::Error::other("未找到 SteamVR 运行路径"))?;
+    #[cfg(windows)]
     let reg = PathBuf::from(path).join("bin/win64/vrpathreg.exe");
+    #[cfg(unix)]
+    let reg = PathBuf::from(path).join("bin/linux64/vrpathreg");
     if reg.is_absolute() && reg.is_file() {
         Ok(reg)
     } else {
@@ -66,12 +93,18 @@ fn reg() -> io::Result<PathBuf> {
 }
 fn registered_driver(dir: &std::path::Path) -> io::Result<bool> {
     let meta: serde_json::Value =
-        serde_json::from_slice(&fs::read(local()?.join("openvr/openvrpaths.vrpath"))?)?;
+        serde_json::from_slice(&fs::read(openvr_paths()?)?)?;
     Ok(meta["external_drivers"].as_array().is_some_and(|rows| {
         rows.iter().filter_map(|row| row.as_str()).any(|s| {
-            s.replace('/', "\\")
-                .trim_end_matches('\\')
-                .eq_ignore_ascii_case(&dir.to_string_lossy())
+            let norm = |v: &str| v.replace('\\', "/").trim_end_matches('/').to_owned();
+            #[cfg(windows)]
+            {
+                norm(s).eq_ignore_ascii_case(&norm(&dir.to_string_lossy()))
+            }
+            #[cfg(not(windows))]
+            {
+                norm(s) == norm(&dir.to_string_lossy())
+            }
         })
     }))
 }
@@ -81,12 +114,18 @@ fn pc_setup(remove: bool) -> io::Result<()> {
 fn pc_setup_logged(remove: bool, log: impl Fn(String)) -> io::Result<()> {
     let tool = reg()?;
     let root = pc_dir()?.join("framecurl_link");
+    #[cfg(windows)]
     let dll = root.join("bin/win64/driver_framecurl_link.dll");
+    #[cfg(unix)]
+    let dll = root.join("bin/linux64/driver_framecurl_link.so");
     let manifest = root.join("driver.vrdrivermanifest");
     let invoke = |action: &str| -> io::Result<std::process::Output> {
+        #[cfg(windows)]
         use std::os::windows::process::CommandExt;
         let mut cmd = Command::new(&tool);
-        cmd.creation_flags(0x08000000).arg(action);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        cmd.arg(action);
         if action != "show" {
             cmd.arg(&root);
         }
@@ -132,13 +171,20 @@ fn pc_setup_logged(remove: bool, log: impl Fn(String)) -> io::Result<()> {
         // DLL may differ from the one in this installer.
         if !dll.try_exists()? || (!dll.is_symlink() && fs::remove_file(&dll).is_ok()) {
             fs::remove_file(&manifest)?;
-            for d in ["bin/win64", "bin", ""] {
+            #[cfg(windows)]
+        let dirs = ["bin/win64", "bin", ""];
+        #[cfg(unix)]
+        let dirs = ["bin/linux64", "bin", ""];
+        for d in dirs {
                 let _ = fs::remove_dir(root.join(d));
             }
         }
         return Ok(());
     }
+    #[cfg(windows)]
     fs::create_dir_all(root.join("bin/win64"))?;
+    #[cfg(unix)]
+    fs::create_dir_all(root.join("bin/linux64"))?;
     if !manifest.exists() {
         fs::write(&manifest, MANIFEST)?;
     }
@@ -367,8 +413,12 @@ fn run() -> io::Result<()> {
     } else {
         "later"
     };
+    #[cfg(windows)]
     let ssh = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
         .join(r"System32\OpenSSH\ssh.exe");
+    #[cfg(unix)]
+    let ssh = PathBuf::from("ssh");
+    #[cfg(windows)]
     if !ssh.is_file() {
         println!("需要 Windows 可选功能中的 OpenSSH 客户端。");
         return Ok(());
@@ -409,6 +459,7 @@ fn run() -> io::Result<()> {
     }
     Ok(())
 }
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn AttachConsole(pid: u32) -> i32;
@@ -424,6 +475,7 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
     unsafe {
         if AttachConsole(u32::MAX) == 0 && args[1] == "--cli" {
             AllocConsole();

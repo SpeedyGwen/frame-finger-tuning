@@ -1,10 +1,11 @@
 use super::*;
 use std::{
     ffi::{c_char, c_void, CString},
-    os::windows::process::CommandExt,
     thread,
     time::Duration,
 };
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 type S = *const c_char;
 type E = i32;
 #[repr(C)]
@@ -32,9 +33,25 @@ impl Drop for Vr {
 pub fn manifest(cmd: &str) -> io::Result<()> {
     manifest_status(cmd).map(|_| ())
 }
+fn auto_name() -> &'static str {
+    #[cfg(windows)]
+    { "FrameCurlAuto.exe" }
+    #[cfg(not(windows))]
+    { "FrameCurlAuto" }
+}
+fn manifest_binary_field(exe: &std::path::Path) -> serde_json::Value {
+    #[cfg(windows)]
+    {
+        serde_json::json!({"binary_path_windows": exe})
+    }
+    #[cfg(not(windows))]
+    {
+        serde_json::json!({"binary_path_linux": exe})
+    }
+}
 // PC-only updates stage the receiver without starting a second instance.
 pub fn stage_files(root: &std::path::Path) -> io::Result<()> {
-    let exe = root.join("FrameCurlAuto.exe");
+    let exe = root.join(auto_name());
     let path = root.join("framecurl-auto.vrmanifest");
     fs::create_dir_all(&root)?;
     if fs::read(&exe).ok().as_deref() != Some(BINARY) {
@@ -47,13 +64,17 @@ pub fn stage_files(root: &std::path::Path) -> io::Result<()> {
         }
     }
     let _ = fs::remove_file(root.join("FrameCurlAuto.previous"));
-    let m = serde_json::json!({"source":"builtin","applications":[{"app_key":KEY.to_str().unwrap(),"launch_type":"binary","binary_path_windows":exe,"is_dashboard_overlay":true,"strings":{"en_us":{"name":"Frame Finger Auto Sync"},"zh_cn":{"name":"Frame 指尖调校 · 自动同步"}}}]});
+    let mut app = serde_json::json!({"app_key":KEY.to_str().unwrap(),"launch_type":"binary","is_dashboard_overlay":true,"strings":{"en_us":{"name":"Frame Finger Auto Sync"},"zh_cn":{"name":"Frame 指尖调校 · 自动同步"}}});
+    if let Some(obj) = app.as_object_mut() {
+        obj.extend(manifest_binary_field(&exe).as_object().unwrap().clone());
+    }
+    let m = serde_json::json!({"source":"builtin","applications":[app]});
     fs::write(&path, serde_json::to_vec_pretty(&m)?)?;
     Ok(())
 }
 pub fn manifest_status(cmd: &str) -> io::Result<bool> {
     let root = pc_dir()?;
-    let exe = root.join("FrameCurlAuto.exe");
+    let exe = root.join(auto_name());
     let path = root.join("framecurl-auto.vrmanifest");
     if matches!(cmd, "enable" | "register") {
         stage_files(&root)?;
@@ -63,7 +84,10 @@ pub fn manifest_status(cmd: &str) -> io::Result<bool> {
     if !pc_config::running()? {
         return pc_config::offline(if cmd == "register" { "enable" } else { cmd }, &root, &path);
     }
+    #[cfg(windows)]
     let libpath = reg()?.with_file_name("openvr_api.dll");
+    #[cfg(unix)]
+    let libpath = reg()?.with_file_name("libopenvr_api.so");
     let file = CString::new(path.to_string_lossy().as_bytes()).map_err(io::Error::other)?;
     let k = KEY.as_ptr();
     unsafe {
@@ -141,9 +165,11 @@ pub fn manifest_status(cmd: &str) -> io::Result<bool> {
         if cmd == "enable" || cmd == "launch" {
             let code = (a.launch)(k);
             if code != 0 {
-                Command::new(exe)
-                    .creation_flags(0x08000000)
-                    .stdin(Stdio::null())
+                #[cfg(windows)]
+                let mut cmd = Command::new(&exe).creation_flags(0x08000000);
+                #[cfg(not(windows))]
+                let mut cmd = Command::new(&exe);
+                cmd.stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()?;
@@ -160,12 +186,21 @@ fn pair_id() -> io::Result<String> {
         }
     }
     let mut bytes = [0u8; 16];
-    #[link(name = "bcrypt")]
-    extern "system" {
-        fn BCryptGenRandom(h: usize, data: *mut u8, len: u32, flags: u32) -> i32;
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(h: usize, data: *mut u8, len: u32, flags: u32) -> i32;
+        }
+        if unsafe { BCryptGenRandom(0, bytes.as_mut_ptr(), bytes.len() as u32, 2) } != 0 {
+            return Err(io::Error::other("随机数生成失败"));
+        }
     }
-    if unsafe { BCryptGenRandom(0, bytes.as_mut_ptr(), bytes.len() as u32, 2) } != 0 {
-        return Err(io::Error::other("随机数生成失败"));
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        let mut f = std::fs::File::open("/dev/urandom").map_err(|_| io::Error::other("随机数生成失败"))?;
+        f.read_exact(&mut bytes).map_err(|_| io::Error::other("随机数生成失败"))?;
     }
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }

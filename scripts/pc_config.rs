@@ -3,11 +3,13 @@
 use super::*;
 use serde_json::{json, Value};
 use std::path::Path;
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
     System::Diagnostics::ToolHelp::*,
 };
 
+#[cfg(windows)]
 pub fn running() -> io::Result<bool> {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -44,12 +46,35 @@ pub fn running() -> io::Result<bool> {
         result
     }
 }
+
+#[cfg(unix)]
+pub fn running() -> io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    // SteamVR's server process is named `vrserver` (no extension) on
+    // Linux. Scan /proc, mirroring the Windows ToolHelp enumeration.
+    let entries = fs::read_dir("/proc")?;
+    for entry in entries.flatten() {
+        let Ok(comm) = fs::read_to_string(entry.path().join("comm")) else {
+            continue;
+        };
+        if comm.trim() == "vrserver" {
+            return Ok(true);
+        }
+        // vrserver may be renamed/symlinked; fall back to argv[0] basename.
+        if let Ok(argv) = fs::read(entry.path().join("cmdline")) {
+            let first = argv.split(|&b| b == 0).next().unwrap_or(&[]);
+            if Path::new(std::ffi::OsStr::from_bytes(first)).file_name().is_some_and(|n| n == "vrserver") {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
 fn invalid() -> io::Error {
     io::Error::other("SteamVR 配置异常，原文件已保留。")
 }
 fn directory() -> io::Result<PathBuf> {
-    let paths: Value =
-        serde_json::from_slice(&fs::read(local()?.join("openvr/openvrpaths.vrpath"))?)?;
+    let paths: Value = serde_json::from_slice(&fs::read(openvr_paths()?)?)?;
     let path = PathBuf::from(paths["config"][0].as_str().ok_or_else(invalid)?);
     if !path.is_absolute() || !path.is_dir() {
         return Err(invalid());
@@ -110,8 +135,16 @@ fn replace(
     res
 }
 fn same_path(a: &str, b: &str) -> bool {
-    a.replace('/', "\\")
-        .eq_ignore_ascii_case(&b.replace('/', "\\"))
+    let norm = |s: &str| s.replace('\\', "/");
+    let (a, b) = (norm(a), norm(b));
+    #[cfg(windows)]
+    {
+        a.eq_ignore_ascii_case(&b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
 }
 fn edit(
     cfg: &Path,

@@ -47,12 +47,14 @@ unsafe fn table<'a, T>(p: P) -> &'a T {
     &**p.cast::<*const T>()
 }
 use std::net::UdpSocket;
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn VirtualProtect(p: P, size: usize, access: u32, previous: *mut u32) -> i32;
     fn VirtualQuery(p: P, info: *mut Page, len: usize) -> usize;
     fn GetModuleHandleW(name: *const u16) -> P;
 }
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Default)]
 struct Page {
@@ -65,8 +67,92 @@ struct Page {
     access: u32,
     kind: u32,
 }
+#[cfg(unix)]
+extern "C" {
+    fn mprotect(addr: *mut std::ffi::c_void, len: usize, prot: i32) -> i32;
+}
+#[cfg(unix)]
+const PAGE_SIZE: usize = 4096;
+#[cfg(unix)]
+const PROT_READ: i32 = 1;
+#[cfg(unix)]
+const PROT_WRITE: i32 = 2;
+#[cfg(unix)]
+const PROT_EXEC: i32 = 4;
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq)]
+struct Mapping {
+    start: usize,
+    end: usize,
+    perms: String,
+    path: String,
+}
+#[cfg(unix)]
+fn parse_maps(text: &str) -> Vec<Mapping> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        let Some(range) = it.next() else { continue };
+        let Some((s, e)) = range.split_once('-') else { continue };
+        let (Ok(start), Ok(end)) = (usize::from_str_radix(s, 16), usize::from_str_radix(e, 16))
+        else {
+            continue;
+        };
+        let Some(perms) = it.next() else { continue };
+        // Skip offset/dev/inode; the pathname (if any) is the remainder.
+        for _ in 0..3 {
+            let _ = it.next();
+        }
+        let path = it.collect::<Vec<_>>().join(" ");
+        out.push(Mapping { start, end, perms: perms.to_owned(), path });
+    }
+    out
+}
+#[cfg(unix)]
+fn find_mapping<'a>(maps: &'a [Mapping], addr: usize) -> Option<&'a Mapping> {
+    maps.iter().find(|m| addr >= m.start && addr < m.end)
+}
+#[cfg(unix)]
+fn prot_from_perms(perms: &str) -> i32 {
+    let mut p = 0;
+    if perms.as_bytes().first() == Some(&b'r') {
+        p |= PROT_READ;
+    }
+    if perms.as_bytes().get(1) == Some(&b'w') {
+        p |= PROT_WRITE;
+    }
+    if perms.as_bytes().get(2) == Some(&b'x') {
+        p |= PROT_EXEC;
+    }
+    p
+}
+#[cfg(unix)]
+fn same_file(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+#[cfg(unix)]
+fn main_exe() -> Option<String> {
+    std::fs::read_link("/proc/self/exe").ok()?.to_str().map(str::to_owned)
+}
 fn dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("FrameCurlLink")
+    #[cfg(windows)]
+    {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("FrameCurlLink")
+    }
+    #[cfg(unix)]
+    {
+        if let Some(v) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            PathBuf::from(v).join("FrameCurlLink")
+        } else {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share/FrameCurlLink")
+        }
+    }
 }
 fn report(s: &str) {
     let root = dir();
@@ -143,6 +229,7 @@ unsafe extern "C" fn pose(this: P, h: u64, range: i32, bones: *const Bone, n: u3
     rc
 }
 // The verified SteamVR input table's data slot is the only writable location.
+#[cfg(windows)]
 unsafe fn connect(api: &Input005, attach: bool) -> bool {
     let field = &api.update_skeleton;
     let slot = ptr::from_ref(field) as P;
@@ -189,6 +276,73 @@ unsafe fn connect(api: &Input005, attach: bool) -> bool {
             let _ = field.compare_exchange(next, saved, AcqRel, Acquire);
         }
         VirtualProtect(slot, 8, old, &mut unused);
+        return false;
+    }
+    ok
+}
+
+// Linux equivalent of the Windows check above: the slot page must be
+// writable and belong to the main executable (vrserver, via
+// /proc/self/exe), and the target function must be executable code in
+// the same file. The slot page is made writable with mprotect for the
+// single atomic swap, then restored to its original permissions.
+// Failing any check leaves the original function untouched, exactly
+// like the Windows path.
+#[cfg(unix)]
+unsafe fn connect(api: &Input005, attach: bool) -> bool {
+    let field = &api.update_skeleton;
+    let slot = ptr::from_ref(field) as P;
+    let saved = field.load(Acquire);
+    let ours = pose as *const () as usize;
+    let Some(owner) = main_exe() else { return false };
+    let Ok(text) = fs::read_to_string("/proc/self/maps") else {
+        return false;
+    };
+    let maps = parse_maps(&text);
+    let Some(slot_map) = find_mapping(&maps, slot as usize) else {
+        return false;
+    };
+    if slot_map.perms.as_bytes().get(1) != Some(&b'w')
+        || slot_map.path.is_empty()
+        || !same_file(&slot_map.path, &owner)
+    {
+        return false;
+    }
+    let next = if attach {
+        let Some(code_map) = find_mapping(&maps, saved) else {
+            return false;
+        };
+        if code_map.perms.as_bytes().get(2) != Some(&b'x')
+            || code_map.path.is_empty()
+            || !same_file(&code_map.path, &owner)
+        {
+            return false;
+        }
+        if PREV
+            .set(std::mem::transmute::<usize, Update>(saved))
+            .is_err()
+        {
+            return false;
+        }
+        ours
+    } else {
+        if saved != ours {
+            return false;
+        }
+        let Some(&f) = PREV.get() else { return false };
+        f as usize
+    };
+    let page = (slot as usize) & !(PAGE_SIZE - 1);
+    if mprotect(page as *mut std::ffi::c_void, PAGE_SIZE, PROT_READ | PROT_WRITE) != 0 {
+        return false;
+    }
+    let ok = field.compare_exchange(saved, next, AcqRel, Acquire).is_ok();
+    if mprotect(page as *mut std::ffi::c_void, PAGE_SIZE, prot_from_perms(&slot_map.perms)) != 0 {
+        if ok {
+            let _ = mprotect(page as *mut std::ffi::c_void, PAGE_SIZE, PROT_READ | PROT_WRITE);
+            let _ = field.compare_exchange(next, saved, AcqRel, Acquire);
+            let _ = mprotect(page as *mut std::ffi::c_void, PAGE_SIZE, prot_from_perms(&slot_map.perms));
+        }
         return false;
     }
     ok
@@ -370,5 +524,33 @@ pub unsafe extern "C" fn HmdDriverFactory(name: S, err: *mut i32) -> P {
         ptr::addr_of!(INSTANCE) as P
     } else {
         ptr::null_mut()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    const SAMPLE: &str = "00400000-0040a000 r--p 00000000 08:01 123456 /home/user/SteamVR/bin/linux64/vrserver\n0040a000-0040b000 rw-p 00000000 08:01 123456 /home/user/SteamVR/bin/linux64/vrserver\n0040b000-0040c000 r-xp 00001000 08:01 123456 /home/user/SteamVR/bin/linux64/vrserver\n7f0000000000-7f0000010000 r-xp 00000000 08:01 999 /usr/lib/libfoo.so.1\n7f0000020000-7f0000030000 rw-p 00000000 00:00 0 [heap]\n";
+    #[test]
+    fn parse_and_find() {
+        let maps = parse_maps(SAMPLE);
+        assert_eq!(maps.len(), 5);
+        assert_eq!(maps[4].path, "[heap]");
+        assert_eq!(find_mapping(&maps, 0x0040a123).map(|m| m.perms.as_str()), Some("rw-p"));
+        assert_eq!(find_mapping(&maps, 0x0040b123).map(|m| m.perms.as_str()), Some("r-xp"));
+        assert_eq!(find_mapping(&maps, 0x7f0000020000).map(|m| m.perms.as_str()), Some("rw-p"));
+        assert!(find_mapping(&maps, 0xdeadbeef).is_none());
+    }
+    #[test]
+    fn perms_to_prot() {
+        assert_eq!(prot_from_perms("rw-p"), PROT_READ | PROT_WRITE);
+        assert_eq!(prot_from_perms("r-xp"), PROT_READ | PROT_EXEC);
+        assert_eq!(prot_from_perms("r--p"), PROT_READ);
+        assert_eq!(prot_from_perms("---p"), 0);
+    }
+    #[test]
+    fn same_file_self() {
+        assert!(same_file("/tmp/a", "/tmp/a"));
+        assert!(!same_file("/tmp/a", "/tmp/b"));
     }
 }

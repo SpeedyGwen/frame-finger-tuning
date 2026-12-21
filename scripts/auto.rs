@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod interpolate;
 mod pairing;
 // SteamVR starts this receiver without opening the control panel.

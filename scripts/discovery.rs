@@ -68,7 +68,7 @@ fn name_ok(name: &str) -> bool {
     })
 }
 fn logs() -> Option<File> {
-    let cfg = super::local().ok()?.join("openvr/openvrpaths.vrpath");
+    let cfg = super::openvr_paths().ok()?;
     let json: serde_json::Value = serde_json::from_reader(File::open(cfg).ok()?).ok()?;
     let path = std::path::Path::new(json["log"][0].as_str()?);
     if !path.is_absolute() || path.to_string_lossy().starts_with(r"\\") {

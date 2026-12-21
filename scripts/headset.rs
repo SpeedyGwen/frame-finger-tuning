@@ -14,7 +14,7 @@ use std::{
     sync::{mpsc::Sender, Arc, OnceLock},
     time::Duration,
 };
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO,
 };
@@ -31,7 +31,7 @@ const TIMEOUT: &str = "等待头显响应超时，请先查询安装状态。";
 const PAIR: &str = "配对未完成。请检查两端 SteamVR，重新点击安装。";
 const DRIVER: &str = "电脑驱动更新失败。请退出游戏并检查 SteamVR 状态。";
 const LOCAL: &str = "电脑自动同步注册失败，请检查 SteamVR 配置及文件权限。";
-const VAULT: &str = "无法访问 Windows 凭据管理器。";
+const VAULT: &str = "无法访问凭据存储。";
 const MANAGER: &str = include_str!("manage-head.py");
 type Result<T> = std::result::Result<T, &'static str>;
 pub enum Event {
@@ -264,7 +264,7 @@ fn confirm(text: &str) -> bool {
         let _ = text;
         false
     }
-    #[cfg(not(test))]
+    #[cfg(all(not(test), windows))]
     {
         let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
         unsafe {
@@ -275,6 +275,20 @@ fn confirm(text: &str) -> bool {
                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
             ) == IDYES
         }
+    }
+    // Linux has no MessageBox in this dependency set; ask on the
+    // terminal that started the operation. A non-interactive caller
+    // (stdin not a tty / EOF) safely declines.
+    #[cfg(all(not(test), not(windows)))]
+    {
+        use std::io::Write as _;
+        eprintln!("{text}\n[y/N] ");
+        let _ = std::io::stderr().flush();
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_err() {
+            return false;
+        }
+        matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
     }
 }
 struct Host {
@@ -523,6 +537,16 @@ fn problem(code: &str) -> &'static str {
         _ => REMOTE,
     }
 }
+fn manifest_binary_value<'a>(app: &'a serde_json::Value, _root: &std::path::Path) -> Option<&'a str> {
+    #[cfg(windows)]
+    {
+        app["binary_path_windows"].as_str()
+    }
+    #[cfg(not(windows))]
+    {
+        app["binary_path_linux"].as_str()
+    }
+}
 fn pc_files_current(root: &std::path::Path, paths: &serde_json::Value) -> bool {
     let dir = root.join("framecurl_link");
     let manifest = fs::read(root.join("framecurl-auto.vrmanifest"))
@@ -531,9 +555,15 @@ fn pc_files_current(root: &std::path::Path, paths: &serde_json::Value) -> bool {
         .unwrap_or_default();
     let app = &manifest["applications"][0];
     let eq_path = |s: &str, p: &std::path::Path| {
-        s.replace('/', "\\")
-            .trim_end_matches('\\')
-            .eq_ignore_ascii_case(&p.to_string_lossy())
+        let norm = |v: &str| v.replace('\\', "/").trim_end_matches('/').to_owned();
+        #[cfg(windows)]
+        {
+            norm(s).eq_ignore_ascii_case(&norm(&p.to_string_lossy()))
+        }
+        #[cfg(not(windows))]
+        {
+            norm(s) == norm(&p.to_string_lossy())
+        }
     };
     paths["external_drivers"].as_array().is_some_and(|a| {
         a.iter()
@@ -543,26 +573,38 @@ fn pc_files_current(root: &std::path::Path, paths: &serde_json::Value) -> bool {
             == 1
     }) && root.join("auto.enabled").is_file()
         && app["app_key"] == "frame.finger.tuning.autosync"
-        && app["binary_path_windows"]
-            .as_str()
-            .is_some_and(|s| eq_path(s, &root.join("FrameCurlAuto.exe")))
+        && manifest_binary_value(app, &root).is_some_and(|s| eq_path(s, &root.join(auto_name())))
         && fs::read_to_string(dir.join("driver.vrdrivermanifest"))
             .is_ok_and(|m| m.trim() == MANIFEST)
-        && fs::read(dir.join("bin/win64/driver_framecurl_link.dll"))
+        && fs::read(driver_file(&dir)).ok().as_deref() == Some(super::DRIVER)
+        && fs::read(root.join(auto_name()))
             .ok()
             .as_deref()
-            == Some(super::DRIVER)
-        && fs::read(root.join("FrameCurlAuto.exe")).ok().as_deref()
             == Some(include_bytes!(env!("FRAME_AUTO")))
 }
 fn pc_current(ip: Ipv4Addr) -> io::Result<bool> {
-    let paths: serde_json::Value =
-        serde_json::from_slice(&fs::read(local()?.join("openvr/openvrpaths.vrpath"))?)?;
+    let paths: serde_json::Value = serde_json::from_slice(&fs::read(openvr_paths()?)?)?;
     let peer = pairing::load()?;
     Ok(peer["host"] == ip.to_string()
         && peer["key"].as_array().is_some_and(|k| k.len() == 32)
         && peer["cert"].as_array().is_some_and(|c| c.len() > 128)
         && pc_files_current(&pc_dir()?, &paths))
+}
+fn driver_file(dir: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        dir.join("bin/win64/driver_framecurl_link.dll")
+    }
+    #[cfg(unix)]
+    {
+        dir.join("bin/linux64/driver_framecurl_link.so")
+    }
+}
+fn auto_name() -> &'static str {
+    #[cfg(windows)]
+    { "FrameCurlAuto.exe" }
+    #[cfg(not(windows))]
+    { "FrameCurlAuto" }
 }
 pub(super) fn pc_driver(remove: bool, tx: &Sender<Event>) -> Result<()> {
     pc_setup_logged(remove, |s| {
@@ -581,7 +623,7 @@ pub(super) fn remove_local(tx: &Sender<Event>, keep_pair: bool) -> Result<bool> 
     let dir = pc_dir().map_err(|_| LOCAL)?;
     autostart::manifest("disable").map_err(|_| LOCAL)?;
     pc_driver(true, tx)?;
-    let rx = dir.join("FrameCurlAuto.exe");
+    let rx = dir.join(auto_name());
     let mf = dir.join("framecurl-auto.vrmanifest");
     let owned = fs::read(&mf)
         .ok()
@@ -589,8 +631,7 @@ pub(super) fn remove_local(tx: &Sender<Event>, keep_pair: bool) -> Result<bool> 
         .is_some_and(|manifest| {
             let app = &manifest["applications"][0];
             app["app_key"] == "frame.finger.tuning.autosync"
-                && app["binary_path_windows"]
-                    .as_str()
+                && manifest_binary_value(app, &dir)
                     .is_some_and(|path| std::path::Path::new(path) == rx.as_path())
         });
     for n in [
@@ -622,9 +663,9 @@ pub(super) fn remove_local(tx: &Sender<Event>, keep_pair: bool) -> Result<bool> 
     if owned && !rx.exists() {
         fs::remove_file(&mf).map_err(|_| LOCAL)?;
     }
-    let previous = dir.join("FrameCurlAuto.previous");
+    let previous = dir.join(format!("{}.previous", auto_name()));
     let _ = fs::remove_file(&previous);
-    let dll = dir.join("framecurl_link/bin/win64/driver_framecurl_link.dll");
+    let dll = driver_file(&dir.join("framecurl_link"));
     Ok(rx.exists() || previous.exists() || dll.exists() || dll.with_extension("previous").exists())
 }
 pub struct Login {
@@ -674,7 +715,7 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     };
     if typed && login.save && action != "uninstall" {
         credentials::save(&name, USER, &connection.fingerprint, &login.pw).map_err(|_| VAULT)?;
-        step(tx, "凭据已保存到当前 Windows 账户。")
+        step(tx, "凭据已保存到当前账户。")
     }
     drop(login);
     if action == "query" {
@@ -907,14 +948,21 @@ mod tests {
         let root = std::env::temp_dir().join(format!("frame-pc-check-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let driver = root.join("framecurl_link");
-        let dll = driver.join("bin/win64/driver_framecurl_link.dll");
+        let dll = driver_file(&driver);
         fs::create_dir_all(dll.parent().unwrap()).unwrap();
         fs::write(&dll, super::super::DRIVER).unwrap();
         fs::write(driver.join("driver.vrdrivermanifest"), MANIFEST).unwrap();
         fs::write(root.join("auto.enabled"), "1").unwrap();
-        let exe = root.join("FrameCurlAuto.exe");
+        let exe = root.join(auto_name());
         fs::write(&exe, include_bytes!(env!("FRAME_AUTO"))).unwrap();
-        fs::write(root.join("framecurl-auto.vrmanifest"),serde_json::json!({"applications":[{"app_key":"frame.finger.tuning.autosync","binary_path_windows":exe}]}).to_string()).unwrap();
+        let mut app = serde_json::json!({"app_key":"frame.finger.tuning.autosync"});
+        if let Some(o) = app.as_object_mut() {
+            #[cfg(windows)]
+            o.insert("binary_path_windows".into(), exe.to_string_lossy().into_owned().into());
+            #[cfg(not(windows))]
+            o.insert("binary_path_linux".into(), exe.to_string_lossy().into_owned().into());
+        }
+        fs::write(root.join("framecurl-auto.vrmanifest"),serde_json::json!({"applications":[app]}).to_string()).unwrap();
         let reg = serde_json::json!({"external_drivers":[driver]});
         assert!(pc_files_current(&root, &reg));
         assert!(!pc_files_current(&root, &serde_json::json!({})));

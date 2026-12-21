@@ -22,6 +22,7 @@ impl State {
         }
     }
 }
+#[cfg(windows)]
 fn paths(root: &Path) -> [PathBuf; 4] {
     [
         root.join("framecurl_link/bin/win64/driver_framecurl_link.dll"),
@@ -29,6 +30,23 @@ fn paths(root: &Path) -> [PathBuf; 4] {
         root.join("framecurl_link/driver.vrdrivermanifest"),
         root.join("framecurl-auto.vrmanifest"),
     ]
+}
+#[cfg(unix)]
+fn paths(root: &Path) -> [PathBuf; 4] {
+    [
+        root.join("framecurl_link/bin/linux64/driver_framecurl_link.so"),
+        root.join("FrameCurlAuto"),
+        root.join("framecurl_link/driver.vrdrivermanifest"),
+        root.join("framecurl-auto.vrmanifest"),
+    ]
+}
+#[cfg(windows)]
+fn binary_path(app: &serde_json::Value) -> Option<&str> {
+    app["binary_path_windows"].as_str()
+}
+#[cfg(not(windows))]
+fn binary_path(app: &serde_json::Value) -> Option<&str> {
+    app["binary_path_linux"].as_str()
 }
 type Stamp = Option<(u64, SystemTime)>;
 fn stamp(p: &Path) -> Stamp {
@@ -51,17 +69,12 @@ fn files_match(root: &Path) -> bool {
         && fs::read(driver).ok().as_deref() == Some(DRIVER)
         && fs::read(&relay).ok().as_deref() == Some(include_bytes!(env!("FRAME_AUTO")))
         && app["app_key"] == "frame.finger.tuning.autosync"
-        && app["binary_path_windows"]
-            .as_str()
-            .is_some_and(|s| Path::new(s) == relay)
+        && binary_path(app).is_some_and(|s| Path::new(s) == relay)
 }
 impl Cache {
     pub fn read(&mut self, root: &Path, driver_running: bool) -> State {
         let [dll, relay, manifest, auto] = paths(root);
-        let vrpaths = root
-            .parent()
-            .unwrap_or(root)
-            .join("openvr/openvrpaths.vrpath");
+        let vrpaths = openvr_paths().unwrap_or_else(|_| root.to_path_buf());
         let current = [&dll, &relay, &manifest, &auto, &vrpaths].map(|p| stamp(p));
         if self.stamps != Some(current) {
             self.state = if !dll.exists() && !relay.exists() {

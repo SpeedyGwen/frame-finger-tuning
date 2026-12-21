@@ -102,4 +102,6 @@ cargo fetch --locked
 
 The build runs tests and checks the embedded archive. Find the EXE under `build/windows/`. The older bootstrap script targets an upstream release. Use the build scripts above for this fork.
 
+On Linux x64, see [docs/linux-port.md](docs/linux-port.md). The headset package is built on a Steam Frame as above, then `sh scripts/build-linux.sh <package>` builds the GUI, relay and `driver_framecurl_link.so`.
+
 [MIT license](LICENSE) · [Attribution](NOTICE.md) · [OpenVR license](third_party/openvr-driver/LICENSE) · [Third-party notices](scripts/THIRD-PARTY-NOTICES.txt)
