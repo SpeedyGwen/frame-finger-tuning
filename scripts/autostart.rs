@@ -63,6 +63,12 @@ pub fn stage_files(root: &std::path::Path) -> io::Result<()> {
             return Err(err);
         }
     }
+    // fs::write creates files 0644; the receiver must be executable.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755))?;
+    }
     let _ = fs::remove_file(root.join("FrameCurlAuto.previous"));
     let mut app = serde_json::json!({"app_key":KEY.to_str().unwrap(),"launch_type":"binary","is_dashboard_overlay":true,"strings":{"en_us":{"name":"Frame Finger Auto Sync"},"zh_cn":{"name":"Frame 指尖调校 · 自动同步"}}});
     if let Some(obj) = app.as_object_mut() {

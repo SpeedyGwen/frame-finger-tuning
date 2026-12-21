@@ -15,6 +15,17 @@ use std::{
 fn bad() -> io::Error {
     io::Error::other("invalid pairing")
 }
+// Diagnostic log under the data dir; one line per relay attempt.
+fn debug_log(root: &Path, msg: &str) {
+    let _ = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("relay-debug.txt"))
+        .and_then(|mut f| {
+            use std::io::Write as _;
+            writeln!(f, "{msg}")
+        });
+}
 fn status(root: &Path, msg: &str) {
     let file = root.join("auto-status.txt");
     let line = format!("pid={} {msg}\n", std::process::id());
@@ -55,20 +66,38 @@ fn link(
     cfg: Arc<rustls::ClientConfig>,
     hello: &[u8],
 ) -> io::Result<()> {
-    let sock = TcpStream::connect_timeout(&addr, Duration::from_millis(1000))?;
+    let sock = match TcpStream::connect_timeout(&addr, Duration::from_millis(5000)) {
+        Ok(s) => s,
+        Err(e) => {
+            debug_log(root, &format!("link: tcp connect {addr} failed: {e}"));
+            return Err(e);
+        }
+    };
     sock.set_nodelay(true)?;
     sock.set_read_timeout(Some(Duration::from_secs(3)))?;
     sock.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let peer = rustls::ClientConnection::new(cfg, "framecurl.local".try_into().map_err(|_| bad())?)
-        .map_err(io::Error::other)?;
+    let peer = match rustls::ClientConnection::new(cfg, "framecurl.local".try_into().map_err(|_| bad())?) {
+        Ok(p) => p,
+        Err(e) => {
+            debug_log(root, &format!("link: rustls new failed: {e}"));
+            return Err(io::Error::other(e));
+        }
+    };
     let mut tls = rustls::StreamOwned::new(peer, sock);
-    tls.write_all(hello)?;
-    tls.flush()?;
+    if let Err(e) = tls.write_all(hello).and_then(|_| tls.flush()) {
+        debug_log(root, &format!("link: hello write failed: {e}"));
+        return Err(e);
+    }
     let mut magic = [0; 12];
-    tls.read_exact(&mut magic)?;
+    if let Err(e) = tls.read_exact(&mut magic) {
+        debug_log(root, &format!("link: magic read failed: {e}"));
+        return Err(e);
+    }
     if &magic != b"FrameCurl-1\n" {
+        debug_log(root, &format!("link: bad magic {magic:?}"));
         return Err(bad());
     }
+    debug_log(root, &format!("link: handshake ok {addr}"));
     let dst = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     dst.connect((Ipv4Addr::LOCALHOST, port))?;
     thread::scope(|scope| {
@@ -77,7 +106,9 @@ fn link(
         let mut last = Instant::now();
         let mut state = 255;
         let mut buf = [0; 1992];
+        let mut frames = 0u32;
         while tls.read_exact(&mut buf).is_ok() {
+            frames += 1;
             if &buf[..4] != b"FC01" || buf[4] > 14 || buf[5] > 3 {
                 return Err(bad());
             }
@@ -102,6 +133,7 @@ fn link(
                 state = now;
             }
         }
+        debug_log(root, &format!("link: stream ended after {frames} frames"));
         status(root, "waiting-for-steam-link");
         drop(tx);
         sender.join().map_err(|_| bad())?
@@ -146,9 +178,20 @@ fn run(root: &Path) -> io::Result<()> {
         .truncate(false)
         .open(root.join("auto.lock"))?;
     if lock.try_lock().is_err() {
+        debug_log(root, "run: auto.lock held by another instance; exiting");
         return Ok(());
     }
-    let v = load()?;
+    debug_log(root, "run: lock acquired");
+    let v = match load() {
+        Ok(v) => {
+            debug_log(root, &format!("run: pairing loaded host={:?} port={:?}", v["host"], v["port"]));
+            v
+        }
+        Err(e) => {
+            debug_log(root, &format!("run: pairing load failed: {e}"));
+            return Err(e);
+        }
+    };
     let cert: Vec<u8> = serde_json::from_value(v["cert"].clone())?;
     let mut trust = rustls::RootCertStore::empty();
     trust.add(cert.into()).map_err(io::Error::other)?;
@@ -173,6 +216,7 @@ fn run(root: &Path) -> io::Result<()> {
     let mut preferred = None;
     while root.join("auto.enabled").exists() {
         let Some(port) = active(root) else {
+            debug_log(root, "run: active() -> None");
             status(root, "waiting-for-driver");
             if missing.elapsed().as_secs() > if had_driver { 6 } else { 48 } {
                 break;
@@ -181,7 +225,16 @@ fn run(root: &Path) -> io::Result<()> {
             continue;
         };
         had_driver = true;
-        let mut candidates = endpoints(&v, tries % 5 == 4)?;
+        let mut candidates = match endpoints(&v, tries % 5 == 4) {
+            Ok(c) => {
+                debug_log(root, &format!("run: candidates={candidates:?}", candidates = c.iter().map(|a| a.to_string()).collect::<Vec<_>>()));
+                c
+            }
+            Err(e) => {
+                debug_log(root, &format!("run: endpoints failed: {e}"));
+                return Err(e);
+            }
+        };
         if let Some(a) = preferred {
             if candidates.first() != Some(&a) {
                 candidates.retain(|addr| *addr != a);
@@ -190,7 +243,9 @@ fn run(root: &Path) -> io::Result<()> {
         }
         status(root, "waiting-for-steam-link");
         for addr in candidates {
+            debug_log(root, &format!("run: trying {addr} port={port}"));
             let result = link(root, port, addr, cfg.clone(), &hello);
+            debug_log(root, &format!("run: link {addr} -> {result:?}"));
             if result.is_ok() {
                 preferred = Some(addr);
                 tries = 0;
