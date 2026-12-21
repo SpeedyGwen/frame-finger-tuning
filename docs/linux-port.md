@@ -82,17 +82,32 @@ Any failed check leaves the original function untouched and reports
   SHA-256. The GUI launches and stays alive.
 - `--auto-state` against the live `vrserver` reaches
   `VR_InitInternal`; this instance returned SteamVR error 121
-  (`NoServerForBackgroundApp`), so the live application-registration
-  path is still untested on a healthy SteamVR session. The offline
-  path (SteamVR closed) is covered by `pc_config` unit tests.
+  (`NoServerForBackgroundApp`) / 215 (`WirelessHmdNotConnected`) when
+  no HMD session was present, so the live application-registration
+  path is still untested in a real Steam Link session. The offline
+  path (SteamVR closed) is covered by `pc_config` unit tests and was
+  used for the real install.
+
+## Verified live against a Steam Frame over USB (10.86.200.233)
+
+- Headset ARM64 package built on the device (`build-headset.sh`,
+  33 device-side tests pass) and installed via the Linux CLI:
+  driver registered, SteamVR restarted, `startup-ready`.
+- PC driver loads and hooks: `status.txt` reports
+  `ready devices=[...] seen>0`; `connect: done ok=true` in
+  `debug.txt`. The hook initially rejected the input vtable because
+  it lives in an `r--p` (RELRO-finalized) page on Linux; see the
+  commit fixing the writability pre-check.
+- Pairing completed over USB; `FrameCurlAuto` run manually connects
+  with `mode=13 hands=3` and the driver submits (`submitted=[1166,
+  1165]`). Autosync is registered offline (`registered=true
+  auto=true offline=true`); the relay autolaunches on the next fresh
+  SteamVR start with an HMD session.
 
 ## Not verified
 
-- End-to-end sync against a Steam Frame headset on Linux
-  (no headset was attached during the port).
-- The `mprotect` hook inside a live `vrserver` — the layout checks
-  fail closed (`unsupported-layout`) if the table is not in the main
-  executable's mapping, as on Windows.
+- Finger pose quality in a game over Steam Link (needs a headset
+  session + game). The relay/driver/hook chain itself is proven.
 - Windows build: the Windows code paths are gated behind
   `#[cfg(windows)]` and were not recompiled here. `cargo check`
   for `x86_64-pc-windows-gnu` would be needed to confirm; it was
