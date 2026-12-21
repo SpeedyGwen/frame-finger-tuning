@@ -53,6 +53,35 @@ pub fn zones(a: &[Option<f32>]) -> [f32; 3] {
     ]
 }
 
+fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+// The near (Steam) pad folds the distal phalanx. The far (View/Menu)
+// pad opens it. Below the noise floor use the original three-zone curl.
+pub fn distal(base: Option<f32>, keys: [Option<f32>; 2]) -> Option<f32> {
+    let [near, far] = keys.map(|x| x.unwrap_or(0.));
+    let strength = smoothstep(0.16, 0.88, near.max(far));
+    if strength == 0. {
+        return base;
+    }
+    let n = (near - 0.10).max(0.).powi(2);
+    let f = (far - 0.10).max(0.).powi(2);
+    let base = base.unwrap_or(0.);
+    Some((base + strength * (n / (n + f) - base)).clamp(0., 1.))
+}
+
+// Independent sensor ratio in [0,1]. In signed spread units this is
+// (bumper - trigger) / (bumper + trigger). Both released is neutral.
+// An unavailable bumper channel means that the device cannot drive spread.
+pub fn index_spread(trigger: Option<f32>, bumper: Option<f32>) -> Option<f32> {
+    let b = bumper?;
+    let t = trigger.unwrap_or(0.);
+    let total = b + t;
+    Some(if total == 0. { 0.5 } else { b / total })
+}
+
 type V = [f32; 3];
 type Q = [f32; 4];
 fn add(a: V, b: V) -> V {
@@ -169,9 +198,189 @@ pub fn apply(h: &mut Hand, point: Point) {
     }
     h[26].q = mul(delta, h[26].q);
 }
+// Auxiliary bones use root space. Apply exactly the same rotation about
+// the affected joint to keep auxiliary poses consistent on both hands.
+fn joint(h: &mut Hand, chain: std::ops::RangeInclusive<usize>, aux: usize, rotation: Q) {
+    let end = *chain.end();
+    let mut pivot = pos(h, 1);
+    let mut q = h[1].q;
+    for i in chain {
+        pivot = add(pivot, rotate(q, pos(h, i)));
+        if i != end {
+            q = mul(q, h[i].q);
+        }
+    }
+    let old = mul(q, h[end].q);
+    let mut delta = mul(mul(q, rotation), inv(old));
+    let length = delta.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if !length.is_finite() || length < 0.9 {
+        return;
+    }
+    delta = delta.map(|v| v / length);
+    h[end].q = rotation;
+    let p = add(pivot, rotate(delta, sub(pos(h, aux), pivot)));
+    h[aux].pos[..3].copy_from_slice(&p);
+    h[aux].q = mul(delta, h[aux].q);
+}
+// Independent of curl: shoulder = fan out, trigger = close toward
+// the middle finger. Positive MCP Y moves toward the thumb on both hands.
+const FAN: [f32; 5] = [-16., 22., 4., -10., -24.];
+fn fan(h: &mut Hand, enabled: [bool; 5], amount: f32) {
+    if amount.abs() < 0.0001 {
+        return;
+    }
+    let amount = if amount < 0. { amount * 0.52 } else { amount };
+    for (digit, angle) in FAN.iter().enumerate() {
+        if !enabled[digit] {
+            continue;
+        }
+        // Each root has a fixed range. Neither flexion nor the calibration
+        // window may change the angular excursion of this independent axis.
+        let (sn, cs) = (angle.to_radians() * amount * 0.5).sin_cos();
+        if digit == 0 {
+            let q = mul([cs, sn, 0., 0.], h[2].q);
+            joint(h, 2..=2, 26, q);
+        } else {
+            let i = 2 + 5 * digit;
+            // Use the flexed local axis: pre-rotation can reverse the
+            // lateral direction when the fingertip curls back to the palm.
+            let q = mul(h[i].q, [cs, 0., sn, 0.]);
+            joint(h, i - 1..=i, 26 + digit, q);
+        }
+    }
+}
+pub fn articulate(
+    h: &mut Hand,
+    open: &Hand,
+    fist: &Hand,
+    curl: [Option<f32>; 5],
+    extra: [Option<f32>; 2],
+) {
+    if let Some(ip) = extra[0] {
+        if curl[0] != Some(ip) {
+            let q = crate::filter::blend(open[4], fist[4], ip).q;
+            joint(h, 2..=4, 26, q);
+        }
+    }
+    if let Some(x) = extra[1] {
+        fan(h, curl.map(|v| v.is_some()), (2. * x - 1.).clamp(-1., 1.));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn joint_endpoints_and_neutral() {
+        assert_eq!(distal(Some(0.42), [None, None]), Some(0.42));
+        assert_eq!(distal(Some(0.42), [Some(0.1), Some(0.05)]), Some(0.42));
+        assert_eq!(distal(Some(0.42), [Some(1.), None]), Some(1.));
+        assert_eq!(distal(Some(0.42), [None, Some(1.)]), Some(0.));
+        assert_eq!(distal(Some(0.42), [Some(1.), Some(1.)]), Some(0.5));
+        assert_eq!(index_spread(Some(1.), None), None);
+        assert_eq!(index_spread(Some(0.), Some(0.)), Some(0.5));
+        assert_eq!(index_spread(Some(1.), Some(0.)), Some(0.));
+        assert_eq!(index_spread(Some(1.), Some(1.)), Some(0.5));
+        let mut last = 0.;
+        for n in 0..=1000 {
+            let x = n as f32 / 1000.;
+            let v = index_spread(Some(1. - x), Some(x)).unwrap();
+            assert!(v >= last - 1e-6 && v - last < 0.006);
+            last = v;
+        }
+        assert_eq!(last, 1.);
+    }
+    #[test]
+    fn spread_depends_only_on_ratio() {
+        for i in 0..=100 {
+            let ratio = i as f32 / 100.;
+            for total in [0.001, 0.02, 0.12, 0.6, 1.] {
+                let y = index_spread(Some((1. - ratio) * total), Some(ratio * total)).unwrap();
+                assert!((y - ratio).abs() < 1e-6);
+            }
+        }
+    }
+    #[test]
+    fn bent_roots_preserve_same_relative_range() {
+        use crate::filter::{angle, Bone};
+        let mut hand = [Bone {
+            pos: [0., 0., 0., 1.],
+            q: [1., 0., 0., 0.],
+        }; 31];
+        for x in 0..=10 {
+            let (s, c) = (x as f32 * 0.075).sin_cos();
+            for i in [2, 7, 12, 17, 22] {
+                hand[i].q = [c, 0., 0., s];
+            }
+            for (v, gain) in [(0., -0.52f32), (0.25, -0.26), (0.75, 0.5), (1., 1.)] {
+                let mut h = hand;
+                articulate(
+                    &mut h,
+                    &hand,
+                    &hand,
+                    [Some(x as f32 / 10.); 5],
+                    [None, Some(v)],
+                );
+                for j in 0..5 {
+                    let i = 2 + j * 5;
+                    assert!((angle(h[i], hand[i]) - (gain * FAN[j]).abs()).abs() < 0.005);
+                }
+            }
+        }
+    }
+    #[test]
+    fn fan_only_rotates_roots_ip_and_aux() {
+        use crate::filter::{angle, valid, Bone};
+        let open = [Bone {
+            pos: [0.02, 0., 0., 1.],
+            q: [1., 0., 0., 0.],
+        }; 31];
+        let mut fist = open;
+        fist[4].q = [0.70710677, 0., 0., 0.70710677];
+        let mut h = open;
+        articulate(&mut h, &open, &fist, [Some(0.); 5], [Some(1.), Some(1.)]);
+        assert!(valid(&h));
+        assert_eq!(h[4].q, fist[4].q);
+        assert!((angle(h[7], open[7]) - FAN[1]).abs() < 0.005);
+        for i in 0..31 {
+            if ![2, 4, 7, 12, 17, 22, 26, 27, 28, 29, 30].contains(&i) {
+                assert_eq!(h[i], open[i]);
+            }
+        }
+        assert_eq!(h[7].pos, open[7].pos);
+        assert_ne!(h[26].q, open[26].q);
+        assert_ne!(h[27].q, open[27].q);
+        for (digit, angle_deg) in FAN.iter().enumerate() {
+            let index = 2 + digit * 5;
+            assert!((angle(h[index], open[index]) - angle_deg.abs()).abs() < 0.01);
+            assert_eq!(open[index].pos, h[index].pos);
+        }
+        let mut disabled = open;
+        fan(&mut disabled, [true; 5], 0.);
+        assert_eq!(disabled, open);
+        fan(&mut disabled, [false, true, false, false, false], 0.5);
+        for i in 0..31 {
+            if i != 7 && i != 27 {
+                assert_eq!(disabled[i], open[i])
+            }
+        }
+        let mut together = open;
+        fan(&mut together, [true; 5], -1.);
+        assert!(together[7].q[2] < 0. && together[22].q[2] > 0.);
+        assert!(h[7].q[2] > 0. && h[22].q[2] < 0.);
+        let mut closed = open;
+        articulate(&mut closed, &open, &fist, [Some(1.); 5], [None, Some(1.)]);
+        for digit in 0..5 {
+            let i = 2 + digit * 5;
+            assert_eq!(closed[i].q, h[i].q);
+        }
+        for i in 0..=100 {
+            let mut test = open;
+            fan(&mut test, [true; 5], i as f32 / 100.);
+            assert!(valid(&test));
+            assert!((angle(test[7], open[7]) - FAN[1] * i as f32 / 100.).abs() < 0.03)
+        }
+    }
     #[test]
     fn light_touch_retains_spatial_response() {
         for j in 0..3 {

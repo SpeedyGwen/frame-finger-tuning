@@ -2,15 +2,29 @@
 
 **English** · [简体中文](README.zh.md) · [日本語](README.jp.md)
 
-[Download v0.6.0 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.6.0/FrameFingerTuning-0.6.0.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[Download v1.0.0 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.0.0/FrameFingerTuning-1.0.0.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 Frame Finger Tuning turns capacitive input from the standard Steam Frame controllers into continuous finger curl. Calibrate all ten fingers inside the headset, then use the same hand poses in supported PCVR games over Steam Link. You can also use the headset on its own.
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction). This edition builds on [SgZincanya/frame-finger-tuning at 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d). Independent community software, unaffiliated with Valve. The Windows executable is unsigned.
 
+## What changed in 1.0.0
+
+**Thumb tip** follows the calibrated curl from the thumb rest, stick and button area. Touch Steam to bend the tip further, or View (left) or Menu (right) to straighten it. The effect increases with contact strength.
+
+**Index curl** uses the higher of the trigger and bumper readings before calibration. The default 20% deadzone lets you spread your fingers with a light touch. Automatic calibration uses the higher of 20% and the measured threshold. Fine tuning lets you set a lower value.
+
+**Finger spread** uses their raw proportions. The bumper opens the fingers and the trigger brings them together. Equal or absent contact gives a neutral pose. Index deadzone, full touch, curl and trigger travel do not affect spread. The spread slider defaults to 50% and 0% disables it.
+
+**Smoothing** applies independently to curl, thumb tip, spatial movement and spread. At 0% it is bypassed. The blue meters and calibration samples stay unfiltered.
+
+**Upgrading from 0.6.0**  Run **FrameFingerTuning-1.0.0.exe** and select **Upgrade**. The PC driver and relay are unchanged, so you can also update just the headset. Your calibration is preserved.
+
+The PC app opens with the last paired address. If you saved the SSH login for that address, it verifies the fingerprint and checks the headset version automatically. It retries twice if the headset is offline. Select a new address manually if the IP changes. Reconnecting never installs or restarts a driver.
+
 ## What changed in 0.6.0
 
-Use **Install / update** to update both the headset and PC, including the relay. Restart PC SteamVR if it was running. Your calibration is retained.
+Use **Upgrade** to update both the headset and PC, including the relay. Restart PC SteamVR if it was running. Your calibration is retained.
 
 The [headset driver](src/curl/relay.rs) now sends fresh hand poses to the paired relay even when SteamVR Dashboard has focus. The PC uses capture timing to reduce jitter. The send rate updates about four times per second. 0 Hz means no valid frames, and a dash means statistics are unavailable.
 
@@ -41,7 +55,7 @@ The headset filters each mapped finger and thumb position before generating the 
 1. Install SteamVR on Windows x64 for PCVR. If it has never run, complete its initial setup once so the runtime and configuration paths exist. You can then close it.
 2. Connect the PC and Steam Frame to a trusted LAN. Follow [Valve's headset setup guide](https://partner.steamgames.com/doc/steamhardware/steamframe/setup) to enable SSH and set the password for `steamos`.
 3. Run the **single EXE** from Releases. Select a headset address or enter its private IPv4 address. Multiple addresses can belong to one headset. Check the address and verify the SSH fingerprint before accepting a new host.
-4. Enter the headset password and select **Install / update**. The installer checks installed components and pairing, updates the headset if necessary, pairs this PC and registers background sync. Headset SteamVR may restart, interrupting a stream. Standalone players can use **Headset only** instead.
+4. Enter the headset password and select **Install**. The button changes to **Upgrade** when both drivers are detected. The installer checks installed components and pairing, updates the headset if necessary, pairs this PC and registers background sync. Headset SteamVR may restart, interrupting a stream. Standalone players can use **Headset only** instead.
 5. Launch Steam Link on the headset. Close both dashboards and look for **Both hands synced** on the PC. You can close the PC window. Leave the headset app running and hide its dashboard.
 
 ![PC setup and sync status with example addresses](docs/desktop-en.png)

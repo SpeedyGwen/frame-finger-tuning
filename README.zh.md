@@ -2,15 +2,29 @@
 
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
-[下载 Windows x64 单文件版 v0.6.0](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v0.6.0/FrameFingerTuning-0.6.0.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[下载 Windows x64 单文件版 v1.0.0](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.0.0/FrameFingerTuning-1.0.0.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 通过 Steam Frame 原装手柄的电容信号控制十指连续弯曲。你可以在头显里校准，用于一体机游戏，也可以通过 Steam Link 将手骨同步到支持骨骼输入的 PCVR 游戏。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
 
+## 1.0.0 更新
+
+**拇指末节** 默认跟随拇指托、摇杆和按键区校准后的弯曲量。轻贴 Steam 键会加深弯曲，移向左手 View 键或右手菜单键会逐渐伸直。接触越强，作用越明显。
+
+**食指弯曲** 使用扳机和肩键原始电容中的较大值，再应用食指校准。默认死区为 20%，轻触时可以先控制开合。自动归零取 20% 和实测死区中的较大值。精细调节可手动调低。混合模式的机械按压只影响弯曲。
+
+**手指开合** 使用肩键与扳机表面的原始电容占比。肩键占优张开，扳机占优收拢。两者相等或同时为零时回到自然位置。食指死区、满触和握拳程度不会改变开合。开合滑块控制幅度，初始为 50%，0% 关闭。只联动开启映射的手指。
+
+**手指平滑** 调节各指弯曲、拇指末节、空间移动和开合的响应速度。0% 直出，调高会抑制抖动并增加延迟。蓝条和校准用的原始读数不经过滤波。
+
+**从 0.6.0 升级**　打开 **FrameFingerTuning-1.0.0.exe**，点击「一键升级」。本次电脑驱动和后台同步程序未变，也可以只更新头显。原有校准会保留。
+
+打开 PC 程序时会填入上次配对的头显地址。如果已保存该地址的 SSH 凭据，程序会自动核对指纹并查询版本。头显离线时最多重试两次。更换 IP 后请重新选择地址。自动连接不会安装或重启驱动。
+
 ## 0.6.0 更新
 
-请用 **一键安装** 同时更新头显、电脑驱动和同步程序。若电脑 SteamVR 正在运行，更新后请重启。原有校准会保留。
+请用 **一键升级** 同时更新头显、电脑驱动和同步程序。若电脑 SteamVR 正在运行，更新后请重启。原有校准会保留。
 
 打开 SteamVR 仪表板时，[头显驱动](src/curl/relay.rs) 会继续向已配对的同步程序提供实时手骨。电脑按采样时间插值，减少串流抖动。发送频率约每 250 毫秒刷新一次，0 Hz 表示当前没有有效手骨帧，横线表示暂无统计。
 
@@ -41,7 +55,7 @@ OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamV
 1. PCVR 用户先安装 Windows x64 版 SteamVR。全新环境请完成一次初始化，让 SteamVR 生成运行时与配置路径，随后可以关闭。
 2. 电脑和头显连接同一可信局域网。按 [Valve 官方教程](https://partner.steamgames.com/doc/steamhardware/steamframe/setup) 打开头显 SSH，设置 `steamos` 密码。
 3. 打开下载的 EXE，自动发现或手动填写头显内网 IPv4。多链路可能显示同一台头显的多个地址，选一个可用地址即可。第一次连接请核对主机指纹。
-4. 输入密码，点 **一键安装**。程序会检查已安装的插件和配对，按需更新头显、重启头显 SteamVR、安装电脑驱动并配对。重启会中断串流。只玩一体机可选首页下方的「仅管理头显」。
+4. 输入密码，点 **一键安装**。两端都检测到已安装时，按钮显示 **一键升级**。程序会检查已安装的插件和配对，按需更新头显、重启头显 SteamVR、安装电脑驱动并配对。重启会中断串流。只玩一体机可选首页下方的「仅管理头显」。
 5. 在头显打开 Steam Link。收起两端面板，电脑显示「双手同步中」即可进入游戏。电脑窗口可关闭，头显调校应用请保持运行。
 
 ![电脑调校中心，图中为示例地址](docs/desktop-zh.png)

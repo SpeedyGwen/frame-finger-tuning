@@ -310,7 +310,7 @@ impl Monitor {
             if self.direct == Some(true) {
                 "暂无手骨帧，请唤醒手柄并检查头显调校应用。"
             } else {
-                "旧版同步可能受仪表板影响，请使用一键安装更新两端。"
+                "旧版同步可能受仪表板影响，请点击「一键升级」更新两端。"
             },
             AMBER,
         )
@@ -588,7 +588,67 @@ fn station(ui: &mut e::Ui, monitor: &Monitor) {
         );
     }
 }
+// Read only the recorded peer. Discovery can rank other network addresses
+// higher, but those are never destinations for an automatic SSH login.
+fn paired_address(peer: &serde_json::Value) -> Option<Ipv4Addr> {
+    pairing::valid_id(peer["id"].as_str()?).then_some(())?;
+    host(peer["host"].as_str()?)
+}
+fn install_label(driver: bool, state: pc_manage::State, version: Option<&str>) -> &'static str {
+    if driver
+        && !matches!(state, pc_manage::State::Missing | pc_manage::State::Cleanup)
+        && !matches!(version, None | Some("none" | "unknown" | ""))
+    {
+        "一键升级"
+    } else {
+        "一键安装"
+    }
+}
+
+// Keep read-only startup work separate from the foreground installer.
+// Dropping the receiver discards late events when the user switches devices.
+struct Reconnect {
+    ip: Ipv4Addr,
+    rx: Option<Receiver<headset::Event>>,
+    next: Instant,
+    attempts: usize,
+}
+impl Reconnect {
+    fn new(ip: Ipv4Addr) -> Self {
+        Self {
+            ip,
+            rx: None,
+            next: Instant::now(),
+            attempts: 0,
+        }
+    }
+    fn begin(&mut self) {
+        let ip = self.ip;
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.attempts += 1;
+        thread::spawn(move || {
+            let login = headset::Login {
+                ip,
+                pw: credentials::Secret::default(),
+                save: false,
+                use_saved: true,
+            };
+            let result = headset::run("query", login, &tx);
+            let _ = tx.send(headset::Event::Done(result));
+        });
+    }
+    fn retry(&mut self, error: &str) -> bool {
+        if error != headset::CONNECT || self.attempts >= 3 {
+            return false;
+        }
+        self.rx = None;
+        self.next = Instant::now() + Duration::from_secs(if self.attempts == 1 { 10 } else { 30 });
+        true
+    }
+}
 struct Desk {
+    reconnect: Option<Reconnect>,
     page: usize,
     address: String,
     scan: Option<Receiver<discovery::Hits>>,
@@ -628,6 +688,83 @@ fn operation(a: &str) -> &'static str {
     }
 }
 impl Desk {
+    fn action_label(&self, action: &str) -> &'static str {
+        if action == "install" {
+            install_label(
+                self.monitor.driver,
+                self.pc_state,
+                self.headset_version.as_deref(),
+            )
+        } else {
+            operation(action)
+        }
+    }
+    fn restore_pair(&mut self) {
+        if self.preview.is_some() || !self.monitor.paired {
+            return;
+        }
+        let Some(ip) = pairing::load().ok().and_then(|p| paired_address(&p)) else {
+            return;
+        };
+        self.address = ip.to_string();
+        self.identity_changed();
+        if self.stored {
+            self.reconnect = Some(Reconnect::new(ip));
+        } else {
+            self.record("已填入上次配对地址。保存凭据后，下次打开会自动查询版本。");
+        }
+    }
+    fn reconnect_tick(&mut self) {
+        use headset::Event;
+        let Some(mut job) = self.reconnect.take() else {
+            return;
+        };
+        if self.identity != Some(job.ip)
+            || !self.monitor.paired
+            || !self.save
+            || !self.stored
+            || !self.password.is_empty()
+            || self.busy.is_some()
+            || self.confirm.is_some()
+        {
+            return;
+        }
+        if job.rx.is_none() && Instant::now() >= job.next {
+            self.record("正在自动连接上次配对的头显…");
+            job.begin();
+        }
+        while let Some(rx) = &job.rx {
+            match rx.try_recv() {
+                Ok(Event::Step(s)) => self.record(s),
+                Ok(Event::Detail(s)) => self.record(&s),
+                Ok(Event::Version(v, disabled)) => self.set_version(v, disabled),
+                Ok(Event::Done(Ok(s))) => {
+                    self.record(s);
+                    return;
+                }
+                Ok(Event::Done(Err(e))) => {
+                    self.record(e);
+                    if !job.retry(e) {
+                        self.note(e, AMBER);
+                        return;
+                    }
+                    self.record("头显暂未连接，稍后自动重试。");
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.record("操作已停止，请重试。");
+                    return;
+                }
+            }
+        }
+        self.reconnect = Some(job);
+    }
+    fn set_version(&mut self, v: String, disabled: bool) {
+        self.disabled = disabled;
+        self.record(&format!("Frame   {}", v));
+        self.headset_version = Some(v);
+    }
     fn discover(&mut self) {
         if self.scan.is_some() || self.preview.is_some() || self.busy.is_some() {
             return;
@@ -689,6 +826,7 @@ impl Desk {
         if ip == self.identity {
             return;
         }
+        self.reconnect = None;
         self.identity = ip;
         self.password = credentials::Secret::default();
         self.headset_version = None;
@@ -718,6 +856,7 @@ impl Desk {
             });
             return;
         }
+        self.reconnect = None;
         self.identity_changed();
         let Some(ip) = self.identity else {
             self.record(headset::INVALID);
@@ -756,8 +895,9 @@ impl Desk {
         };
         let (tx, rx) = mpsc::channel();
         self.busy = Some(rx);
-        self.record(operation(action));
-        self.note(operation(action), AMBER);
+        let label = self.action_label(action);
+        self.record(label);
+        self.note(label, AMBER);
         thread::spawn(move || {
             let result = headset::run(action, login, &tx);
             let _ = tx.send(headset::Event::Done(result));
@@ -773,6 +913,7 @@ impl Desk {
         }
         self.scan_tick();
         self.identity_changed();
+        self.reconnect_tick();
         while let Some(rx) = self.busy.as_ref() {
             use headset::Event;
             let event = match rx.try_recv() {
@@ -786,14 +927,7 @@ impl Desk {
                     self.record(t);
                     self.note(t, AMBER);
                 }
-                Event::Version(v, disabled) => {
-                    self.disabled = disabled;
-                    if self.log.len() >= 500 {
-                        self.log.pop_front();
-                    }
-                    self.log.push_back(format!("Frame   {}", v));
-                    self.headset_version = Some(v);
-                }
+                Event::Version(v, disabled) => self.set_version(v, disabled),
                 Event::Done(result) => {
                     self.busy = None;
                     self.next = Instant::now();
@@ -888,6 +1022,13 @@ impl Desk {
                         14.,
                         GREEN,
                     );
+                } else if let Some(job) = &self.reconnect {
+                    if job.rx.is_some() {
+                        ui.spinner();
+                        label(ui, "正在自动连接…", 14., GREEN);
+                    } else {
+                        label(ui, "等待头显上线", 14., AMBER);
+                    }
                 } else if self.monitor.paired {
                     label(ui, "本机已配对", 14., GREEN);
                 }
@@ -992,7 +1133,7 @@ impl Desk {
                     "disable"
                 };
                 for action in ["install", toggle, "uninstall"] {
-                    if button(ui, operation(action), w, action == "install") {
+                    if button(ui, self.action_label(action), w, action == "install") {
                         self.start(action);
                     }
                 }
@@ -1150,6 +1291,7 @@ impl Desk {
                 "后台运行与多链路",
                 [
                     "配对成功后，SteamVR 自动启动后台同步。只有手动打开本程序才显示首页。",
+                    "保存凭据后，打开本程序会自动连接上次配对的头显。两端已安装时显示「一键升级」。",
                     "同一台头显可能显示多个地址。选可用的地址即可，不必为每条链路配对。",
                     "禁用保留设置。卸载会删除本机配对，仅保留本项目校准。",
                 ].as_slice(),
@@ -1158,7 +1300,7 @@ impl Desk {
                 "手指不动或读数为空",
                 [
                     "若提示等待参考姿态，请保持头显调校应用运行。点「查询版本」，再复制「执行日志」。",
-                    "请唤醒两只手柄。仪表板打开后停止同步时，请一键更新两端。",
+                    "请唤醒两只手柄。仪表板打开后停止同步时，请点击「一键升级」。",
                     "若自动同步已暂停，回到首页恢复。更换网络后可重新配对。",
                     "— 表示暂无统计，0 Hz 表示暂无有效手骨帧。目标为 100 Hz。",
                 ].as_slice(),
@@ -1167,7 +1309,7 @@ impl Desk {
                 "校准不舒服",
                 [
                     "无名指与小指一起动？在头显点「分指校准」，无名指稍靠上，小指稍靠下。",
-                    "空间模式用三个区域估算拇指位置。关闭空间模式可以只保留弯曲。",
+                    "拇指末节跟随三分区弯曲，Steam 键加深弯曲，View／菜单键让末节伸直。",
                     "要恢复原生效果，请在头显同时关闭补偿和手骨映射。",
                 ].as_slice(),
             ),
@@ -1415,6 +1557,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
             let mut desk = Desk {
                 page,
                 address: addr,
+                reconnect: None,
                 password: credentials::Secret::default(),
                 identity: if demo_saved {
                     Some(Ipv4Addr::new(192, 168, 1, 20))
@@ -1423,7 +1566,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 },
                 save: demo_saved,
                 stored: demo_saved,
-                headset_version: None,
+                headset_version: demo_saved.then(|| env!("CARGO_PKG_VERSION").to_owned()),
                 disabled: false,
                 opened: Instant::now(),
                 log: VecDeque::from([format!(
@@ -1451,6 +1594,7 @@ pub fn open(args: &[String]) -> io::Result<()> {
                 preview,
                 frames: 0,
             };
+            desk.restore_pair();
             if demo_log {
                 for line in [
                     "已找到候选地址，请核对头显。",
@@ -1473,6 +1617,88 @@ pub fn open(args: &[String]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn install_or_upgrade() {
+        use pc_manage::State::*;
+        for state in [Current, Update, Restart] {
+            for version in ["0.5.8", env!("CARGO_PKG_VERSION")] {
+                assert_eq!(install_label(true, state, Some(version)), "一键升级");
+                assert_eq!(install_label(false, state, Some(version)), "一键安装");
+            }
+            for version in [None, Some("none"), Some("unknown")] {
+                assert_eq!(install_label(true, state, version), "一键安装");
+            }
+        }
+        for state in [Missing, Cleanup] {
+            assert_eq!(install_label(true, state, Some("1.0.0")), "一键安装");
+        }
+    }
+    #[test]
+    fn restore_only_recorded_private_address() {
+        let mut peer = serde_json::json!({"id":"a".repeat(32),"host":"10.0.0.20"});
+        assert_eq!(paired_address(&peer), Some(Ipv4Addr::new(10, 0, 0, 20)));
+        for invalid in ["127.0.0.1", "example.invalid", "8.8.8.8", ""] {
+            peer["host"] = invalid.into();
+            assert_eq!(paired_address(&peer), None);
+        }
+        assert_eq!(
+            paired_address(&serde_json::json!({"host":"10.0.0.20"})),
+            None
+        );
+    }
+    #[test]
+    fn retry_only_unreachable_and_bounded() {
+        let mut job = Reconnect::new(Ipv4Addr::new(10, 0, 0, 20));
+        job.attempts = 1;
+        assert!(!job.retry("login failed"));
+        assert!(!job.retry("fingerprint mismatch"));
+        assert!(job.retry(headset::CONNECT));
+        assert!(job.next > Instant::now());
+        job.attempts = 2;
+        assert!(job.retry(headset::CONNECT));
+        job.attempts = 3;
+        assert!(!job.retry(headset::CONNECT));
+    }
+    #[test]
+    #[ignore = "Read-only version query on the last paired headset with its saved login"]
+    fn reconnect_saved_pair() {
+        let ip = paired_address(&pairing::load().unwrap()).unwrap();
+        assert!(
+            credentials::exists(&credentials::target(headset::USER, ip)),
+            "No saved login"
+        );
+        let mut job = Reconnect::new(ip);
+        job.begin();
+        let mut version = None;
+        loop {
+            match job
+                .rx
+                .as_ref()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap()
+            {
+                headset::Event::Version(v, _) => version = Some(v),
+                headset::Event::Done(result) => {
+                    result.unwrap();
+                    break;
+                }
+                _ => {}
+            }
+        }
+        println!("Detected headset version {}", version.as_deref().unwrap());
+        let mut cache = pc_manage::Cache::default();
+        let root = pc_dir().unwrap();
+        let monitor = Monitor::read(&root, &mut SubmissionCounters::default());
+        println!(
+            "Action {}",
+            install_label(
+                monitor.driver,
+                cache.read(&root, monitor.running),
+                version.as_deref()
+            )
+        );
+    }
     #[test]
     fn state() {
         let mut m = Monitor {

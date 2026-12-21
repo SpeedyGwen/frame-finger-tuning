@@ -63,6 +63,7 @@ public:
         else if(metersOnly&&width_==1200&&height_>=1040){
             for(int side=0;side<2;++side){
                 const int x=16+side*590;
+                upload(x+112,111,463,35);
                 for(int j=0;j<5;++j)upload(x+214,161+j*100,358,41);
                 for(int j=0;j<4;++j)upload(x+6,245+j*100,110,52);
             }

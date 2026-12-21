@@ -185,7 +185,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue((m.ROOT/'keep.txt').exists())
     def test_project_upgrade_and_reinstall(self):
         self.run_action('install')
-        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n=='smoothing.txt' else 'saved-'+n)
+        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n in ('smoothing.txt','spread.txt') else 'saved-'+n)
         (m.STATE/'curl-mode.txt').write_text('5')
         expected=m.calibration_hashes()
         # Simulate a 0.5.3 selection with a missing release folder.

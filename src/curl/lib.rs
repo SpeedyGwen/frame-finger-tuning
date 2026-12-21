@@ -120,6 +120,13 @@ pub extern "C" fn framecurl_hands(mask: u32) {
         }
     }
 }
+static SPREAD: AtomicU32 = AtomicU32::new(50);
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_spread(percent: u32) {
+    if percent <= 100 {
+        SPREAD.store(percent, Release);
+    }
+}
 static SMOOTHING: AtomicU32 = AtomicU32::new(40);
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn framecurl_smoothing(percent: u32) {
@@ -128,6 +135,24 @@ pub extern "C" fn framecurl_smoothing(percent: u32) {
     }
 }
 static NATIVE_INPUT: [[AtomicU32; 4]; 2] = [const { [const { AtomicU32::new(u32::MAX) }; 4] }; 2];
+static METER_JOINTS: [[AtomicU32; 2]; 2] = [const { [const { AtomicU32::new(u32::MAX) }; 2] }; 2];
+fn joints(side: usize) -> [i32; 2] {
+    let stamp = METER_TIME[side].load(Acquire);
+    if stamp == 0
+        || ms().saturating_sub(stamp) > 120
+        || METER_MODE[side].load(Acquire) != MODE.load(Acquire)
+    {
+        return [-1; 2];
+    }
+    METER_JOINTS[side].each_ref().map(|v| {
+        let x = f32::from_bits(v.load(Relaxed));
+        if x.is_finite() {
+            (x * 1000.).round() as i32
+        } else {
+            -1
+        }
+    })
+}
 static METER_PAD: [AtomicU64; 2] = [const { AtomicU64::new(u64::MAX) }; 2];
 static METER_MODE: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 fn native_read(side: usize) -> [Option<f32>; 4] {
@@ -210,10 +235,10 @@ fn thumb_settings(txt: &str) -> Option<[(f32, f32); 2]> {
 }
 #[cfg_attr(not(test), no_mangle)]
 pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
-    if out.is_null() || len != 62 {
+    if out.is_null() || len != 74 {
         return;
     }
-    let dest = std::slice::from_raw_parts_mut(out, 62);
+    let dest = std::slice::from_raw_parts_mut(out, 74);
     if ms() >= LOAD_THUMB.load(Relaxed) {
         LOAD_THUMB.store(ms() + 80, Relaxed);
         apply_thumbs([LEFT.load(Acquire), RIGHT.load(Acquire)]);
@@ -232,6 +257,12 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
         }
         let raw4 = (mode & native::NATIVE != 0).then(|| native_read(side));
         let level = channels::from_input(id as usize, mode, raw4);
+        let off = 62 + side * 5;
+        dest[72 + side] = level.pads[3].map_or(-1, |v| (v * 1000.).round() as i32);
+        for (dst, v) in dest[off..off + 3].iter_mut().zip(level.pads) {
+            *dst = v.map_or(-1, |x| (x * 1000.).round() as i32);
+        }
+        dest[off + 3..off + 5].copy_from_slice(&joints(side));
         for j in 0..2 {
             dest[44 + side * 2 + j] = level.before[j]
                 .map(|v| (v * 1000.).round() as i32)
@@ -399,7 +430,10 @@ pub unsafe extern "C" fn framecurl_frame() {
     );
     let _ = fs::rename(s.join("thumb.tmp"), s.join("thumb.txt"));
     let native4 = mode & native::NATIVE != 0;
-    report(&format!("mode={mode} relay=direct native4={native4} hands={} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",HANDS.load(Acquire),REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
+    let strength = SPREAD.load(Acquire);
+    let [lip, lspread] = joints(0);
+    let [rip, rspread] = joints(1);
+    report(&format!("mode={mode} relay=direct strength={strength} ip_L_R={lip},{rip} spread_L_R={lspread},{rspread} native4={native4} hands={} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",HANDS.load(Acquire),REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
 }
 unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: u32) -> i32 {
     let Some(&orig) = ORIG.get() else { return 1 };
@@ -447,6 +481,17 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         .then(|| native::curls(raw, &reference[side * 2], &reference[side * 2 + 1]));
     let level = channels::from_input(id as usize, mode, raw4);
     let mut target = level.target;
+    let mut extra = level.extra;
+    // Keep the direct raw meter and three-zone thumb input unchanged.
+    if target[0].is_none() && extra[0].is_some_and(|v| v > 0.) {
+        target[0] = Some(0.);
+    }
+    if target[0].is_none() {
+        extra[0] = None;
+    }
+    if target[1].is_none() {
+        extra[1] = None;
+    }
     if target[0].is_none()
         || !slot.as_ref().is_some_and(|s| {
             s.handle == h && now.saturating_duration_since(s.when).as_secs_f32() < 1.
@@ -474,6 +519,8 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     }
     let smoothing = SMOOTHING.load(Acquire);
     tracking.apply(&mut target, &mut point, dt, smoothing);
+    tracking.joints(&mut extra, dt, smoothing);
+    extra[1] = extra[1].map(|x| 0.5 + (x - 0.5) * SPREAD.load(Acquire) as f32 / 100.);
     poses::pose(
         &mut output,
         &reference[side * 2],
@@ -483,6 +530,13 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     if let Some(p) = point {
         thumb::apply(&mut output, p);
     }
+    thumb::articulate(
+        &mut output,
+        &reference[side * 2],
+        &reference[side * 2 + 1],
+        target,
+        extra,
+    );
     if let Some(old) = previous {
         for j in 0..2 {
             if target[j + 1].is_some() {
@@ -513,6 +567,9 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     if rc == 0 {
         #[cfg(target_os = "linux")]
         relay::publish(side, native::effective(mode) as u8, &output);
+        for (dest, v) in METER_JOINTS[side].iter().zip(extra) {
+            dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
+        }
         for (dest, v) in METER_VALUES[side].iter().zip(target) {
             dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
         }

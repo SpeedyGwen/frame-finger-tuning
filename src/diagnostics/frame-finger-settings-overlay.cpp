@@ -60,7 +60,7 @@ constexpr const char* startMessage="LEFT PINKY only, maximum 5s. PC OFF confirma
 volatile std::sig_atomic_t running=1;
 void stop(int){running=0;}
 #ifdef FRAME_CURL
-constexpr int width=1200,height=1120;
+constexpr int width=1200,height=1194;
 #else
 constexpr int width=1200,height=850;
 #endif
@@ -241,6 +241,7 @@ int main(int argc,char** argv){
     if(!std::filesystem::exists(path)&&!startOff&&(curlMode&15)==13){
         profile.requested=true;
         for(auto& f:profile.fingers){f.selected=true;f.dynamic=true;}
+        frame_settings::resetIndexCurl(profile);
     }
 #endif
     if(std::filesystem::exists(path)){
@@ -343,7 +344,11 @@ int main(int argc,char** argv){
     live_meter::Bus meterBus;
     const auto smoothingPath=directory+"/smoothing.txt";
     int smoothing=finger_smoothing::load(smoothingPath),savedSmoothing=smoothing;
-    bool draggingSmoothing=false;
+    const auto spreadPath=directory+"/spread.txt";
+    int spreadAmount=finger_smoothing::load(spreadPath,finger_smoothing::initialSpread),savedSpread=spreadAmount;
+    meterBus.setSpread(spreadAmount);
+    enum class Slider {None,Smoothing,Spread};
+    auto dragging=Slider::None;
     auto sliderDevice=vr::k_unTrackedDeviceIndexInvalid;
     meterBus.setSmoothing(smoothing);
     live_meter::Samples live{};live.fill(-1);
@@ -371,20 +376,25 @@ int main(int argc,char** argv){
     auto noticeUntil=guide::Time{};auto nextProgress=noticeUntil;auto singleStart=noticeUntil;
     std::string previousMessage=message;
     const auto toast=[&](std::string info){message=std::move(info);previousMessage=message;noticeUntil=live_meter::Clock::now()+std::chrono::seconds(5);dirty=true;};
-    const auto setSmoothing=[&](double x){
+    const auto setSlider=[&](double x){
         if(!std::isfinite(x))return;
         const int value=finger_smoothing::percent(x);
-        if(value!=smoothing){smoothing=value;meterBus.setSmoothing(smoothing);dirty=true;}
+        if(dragging==Slider::Spread){
+            if(value!=spreadAmount){spreadAmount=value;meterBus.setSpread(value);dirty=true;}
+        }else if(value!=smoothing){smoothing=value;meterBus.setSmoothing(value);dirty=true;}
     };
-    const auto finishSmoothing=[&]{
-        draggingSmoothing=false;dirty=true;
-        if(savedSmoothing==smoothing)return;
-        if(finger_smoothing::save(smoothingPath,smoothing))savedSmoothing=smoothing;
+    const auto finishSlider=[&]{
+        bool fan=dragging==Slider::Spread;
+        dragging=Slider::None;dirty=true;
+        int& value=fan?spreadAmount:smoothing;
+        int& saved=fan?savedSpread:savedSmoothing;
+        if(saved==value)return;
+        if(finger_smoothing::save(fan?spreadPath:smoothingPath,value))saved=value;
         else{
-            smoothing=savedSmoothing;meterBus.setSmoothing(smoothing);
-            toast(chinese?cj("平滑设置保存失败，已恢复原值。","保存できないため元の値に戻しました。"):"Could not save smoothing. Previous value restored.");
+            value=saved;
+            if(fan)meterBus.setSpread(saved);else meterBus.setSmoothing(saved);
+            toast(chinese?cj("设置保存失败，已恢复原值。","保存できないため元の値に戻しました。"):"Could not save setting. Previous value restored.");
         }
-        dirty=true;
     };
     bool thumbFull=false,partialDirty=false,wasVisible=false;
     auto thumbAt=live_meter::Clock::time_point{};
@@ -504,7 +514,7 @@ int main(int argc,char** argv){
         auto heartbeatNow=std::chrono::steady_clock::now();
 #ifdef FRAME_UI_ALL_FINGERS_BETA
         const bool meterVisible=overlay->IsOverlayVisible(cleanup.main);
-        if(!meterVisible&&draggingSmoothing)finishSmoothing();
+        if(!meterVisible&&dragging!=Slider::None)finishSlider();
         if(meterVisible!=wasVisible){wasVisible=meterVisible;dirty=true;meterBus.visible(meterVisible);}
         if(meterVisible&&heartbeatNow>=nextDisplay){
             nextDisplay=heartbeatNow+std::chrono::milliseconds(15);
@@ -718,20 +728,23 @@ int main(int argc,char** argv){
         while(overlay->PollNextOverlayEvent(cleanup.main,&event,sizeof(event))){
             if(event.eventType==vr::VREvent_Quit){running=0;continue;}
             if(event.eventType==vr::VREvent_MouseMove){
-                if(draggingSmoothing&&event.trackedDeviceIndex==sliderDevice)setSmoothing(event.data.mouse.x);
+                if(dragging!=Slider::None&&event.trackedDeviceIndex==sliderDevice)setSlider(event.data.mouse.x);
                 continue;
             }
             if((event.eventType!=vr::VREvent_MouseButtonUp&&event.eventType!=vr::VREvent_MouseButtonDown)
                 ||event.data.mouse.button!=vr::VRMouseButton_Left)continue;
-            if(draggingSmoothing&&event.trackedDeviceIndex!=sliderDevice)continue;
+            if(dragging!=Slider::None&&event.trackedDeviceIndex!=sliderDevice)continue;
             const bool canSlide=meterVisible&&!pairPage&&pairStep<0&&!thumbCapture&&!batchPrepareUntil&&!fullTouchAt&&pendingLearnId.empty();
-            const bool overSlider=canSlide&&finger_smoothing::hit(event.data.mouse.x,height-event.data.mouse.y);
+            const double slideX=event.data.mouse.x,slideY=height-event.data.mouse.y;
+            const auto over=!canSlide?Slider::None:finger_smoothing::hit(slideX,slideY)?Slider::Smoothing:
+                 finger_smoothing::hit(slideX,slideY,finger_smoothing::spreadY)?Slider::Spread:Slider::None;
             if(event.eventType==vr::VREvent_MouseButtonDown){
-                if(overSlider){sliderDevice=event.trackedDeviceIndex;draggingSmoothing=true;dirty=true;setSmoothing(event.data.mouse.x);}
+                if(over!=Slider::None){sliderDevice=event.trackedDeviceIndex;dragging=over;dirty=true;setSlider(slideX);}
                 continue;
             }
-            if(draggingSmoothing||overSlider){
-                setSmoothing(event.data.mouse.x);finishSmoothing();continue;
+            if(dragging!=Slider::None||over!=Slider::None){
+                if(dragging==Slider::None)dragging=over;
+                setSlider(slideX);finishSlider();continue;
             }
             double x=event.data.mouse.x,y=height-event.data.mouse.y;
             for(const auto& button:buttons)if(x>=button.x&&x<button.x+button.w&&y>=button.y&&y<button.y+button.h){
@@ -895,6 +908,7 @@ int main(int argc,char** argv){
                         for(auto& finger:cleared.fingers){
                             finger.dynamic=false;finger.threshold=0.;finger.fullTouch=1.;
                         }
+                        frame_settings::resetIndexCurl(cleared);
                         separation::preset(cleared);
                         const auto live=directory+"/beta-live-profile.txt";
                         if(frame_settings::saveFile(live,cleared)&&frame_settings::saveFile(path,cleared)){
@@ -902,8 +916,8 @@ int main(int argc,char** argv){
                             if(!separation::save(pairPath,{})){message=chinese?cj("八指已重置，分指设置重置失败。","8 本をリセットしましたが、連動補正のリセットに失敗しました。"):"Separation reset failed.";dirty=true;break;}
                             pairCfg={};pairDraft={};
                             if(!saveThumbs({})){message=chinese?cj("八指已重置，拇指重置失败。","8 本をリセットしましたが、親指のリセットに失敗しました。"):"Thumb reset failed.";dirty=true;break;}
-                            message=chinese?cj("基础校准已清空，分指恢复简易 25%。","基本調整を消去し、簡易 25% に戻しました。"):
-                                "Basic calibration cleared. Separation reset to Simple 25%.";
+                            message=chinese?cj("已重置。食指死区 20%，无名指和小指 25%。","リセット完了。人差し指は 20%、薬指と小指は 25% です。"):
+                                "Reset. Index deadzone 20%, ring and pinky 25%.";
                         }else{
                             frame_settings::saveFile(live,profile);
                             message=chinese?cj("清空失败，已保留原设置。","リセットに失敗しました。前の値を保持します。"):"Reset failed. Previous settings kept.";
@@ -1123,6 +1137,15 @@ int main(int argc,char** argv){
                     guide::fit(cr,x+63,211,82,22,percent(t.high),1.,.65,.58,true);
 
                 }
+                // Keep joint estimates separate from the raw capacitive bars.
+                const int j=62+5*side;
+                if(onlyMeters){cairo_set_source_rgb(cr,.073,.103,.146);cairo_rectangle(cr,x+112,111,463,35);cairo_fill(cr);}
+                const auto ip=live[j+3],spread=live[j+4];
+                auto name=chinese?cj("拇指末节","親指先"):"Thumb IP";
+                guide::fit(cr,x+116,137,126,16,std::string(name)+" "+percent(ip),.38,.94,.78);
+                guide::fit(cr,x+246,137,108,16,std::string(chinese?cj("扳机","トリガー"):"Trigger")+" "+percent(live[72+side]),.48,.78,1.);
+                guide::fit(cr,x+357,137,104,16,std::string(chinese?cj("肩键","肩ボタン"):"Bumper")+" "+percent(live[j+2]),.48,.78,1.);
+                guide::fit(cr,x+466,137,105,16,std::string(chinese?cj("开合","指の開き"):"Spread")+" "+(spread<0?"—":std::string(spread>500?"+":"")+std::to_string(int(std::lround((spread-500)/5.)))+"%"),.38,.94,.78);
                 const int zid=600+int(side)*10;
                 const auto& z=zoneCfg[side];
                 const auto offsetLabel=[](int a){return std::string(a>0?"+":"")+std::to_string(a)+" mm";};
@@ -1309,7 +1332,7 @@ int main(int argc,char** argv){
 #endif
             text(cr,25,765,23,startupIssue=="RESTART_REQUIRED"?"Restart Frame to load the installed driver":startupIssue=="START_FAILED"?"Correction unavailable: see startup log":!betaStatus.valid?"Native status: DISCONNECTED":betaStatus.on?"Native status: ON":"Native status: OFF");
             if(notifying)guide::fit(cr,25,800,812,20,localized(message),.55,.95,.8);
-            else guide::fit(cr,25,800,812,20,chinese?cj("蓝条是原始值，黄线为生效死区，灰线为基础死区，红线为满触。绿条是实际输出。","青は入力、黄は有効な閾値、灰色は基準値、赤は最大値です。緑は実際の出力です。"):"Blue is raw. Yellow marks the effective threshold, gray the base, red full touch. Green is output.");
+            else guide::fit(cr,25,800,812,20,chinese?cj("食指蓝条取扳机和肩键的较大值。黄线为死区，红线为满触，绿条为输出。","人差し指の青はトリガーと肩ボタンの大きい方。黄は不感帯、赤は最大、緑は出力。"):"Index blue = higher of trigger and bumper. Yellow = deadzone, red = full touch, green = output.");
             text(cr,25,830,17,chinese?cj("退出应用会停止补偿和手骨映射；收起控制面板不影响运行。","終了すると補正が停止します。パネルを閉じるだけなら動作を続けます。"):
                 "Quitting the app stops correction and mapping. Hiding the dashboard keeps them running.");
 #else
@@ -1334,8 +1357,10 @@ int main(int argc,char** argv){
                 guide::modal(cr,buttons,phase,chinese,isFull,target,(pairStep>=0||phase.preparing||fullTouchAt||(thumbCapture&&thumbCapture!=3&&!batchLearning))?701:-1,pairStep);
             }
             cairo_restore(cr);
-            if(!onlyMeters&&!pairPage&&!phase.busy)
-                guide::smoothingSlider(cr,chinese,smoothing,draggingSmoothing);
+            if(!onlyMeters&&!pairPage&&!phase.busy){
+                guide::smoothingSlider(cr,chinese,smoothing,dragging==Slider::Smoothing);
+                guide::smoothingSlider(cr,chinese,spreadAmount,dragging==Slider::Spread,true);
+            }
             if(!texture.update(cleanup.surface,onlyMeters,quickPage)){std::cerr<<"Could not update the panel texture\n";return 1;}
             auto result=texture.submit(*overlay,cleanup.main);
             if(result!=vr::VROverlayError_None){std::cerr<<"SetOverlayTexture failed: "<<int(result)<<'\n';return 1;}
@@ -1353,7 +1378,7 @@ int main(int argc,char** argv){
         if(show){overlay->ShowDashboard(overlayKey);show=false;}
         std::this_thread::sleep_until(heartbeatNow+std::chrono::milliseconds(meterVisible?16:75));
     }
-    if(draggingSmoothing)finishSmoothing();
+    if(dragging!=Slider::None)finishSlider();
     meterBus.visible(false);
     if(!trialId.empty())requestTrial(directory,false,profile.fingers[3].threshold);
     writeHeartbeat(directory,0,0,0,0);

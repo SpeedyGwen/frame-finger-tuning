@@ -68,15 +68,15 @@ inline bool learn(Window& w,std::vector<int> v,bool full){
  w=fresh;return true;
 }
 // Shared local data page. The writer never waits for a dashboard reader.
-struct Page{uint64_t seq,at,visibleUntil,painted,lastAge,draws;int values[62];uint32_t smoothingPlusOne;};
-using Samples=std::array<int,62>;
+struct Page{uint64_t seq,at,visibleUntil,painted,lastAge,draws;int values[74];uint32_t smoothingPlusOne, spreadPlusOne;};
+using Samples=std::array<int,74>;
 class Bus{
  Page* p=nullptr;
 public:
  Bus(){
   const auto* runtime=std::getenv("XDG_RUNTIME_DIR");
   std::string path=runtime&&*runtime?runtime:("/run/user/"+std::to_string(getuid()));
-  path+="/frame-finger-meters-v3";
+  path+="/frame-finger-meters-v5";
   int fd=open(path.c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
   if(fd<0)return;
   struct stat st{};
@@ -95,6 +95,10 @@ public:
   if(p&&percent<=100)__atomic_store_n(&p->smoothingPlusOne,percent+1,__ATOMIC_RELEASE);
  }
  unsigned smoothing()const{return p?__atomic_load_n(&p->smoothingPlusOne,__ATOMIC_ACQUIRE):0;}
+ void setSpread(unsigned percent){
+  if(p&&percent<=100)__atomic_store_n(&p->spreadPlusOne,percent+1,__ATOMIC_RELEASE);
+ }
+ unsigned spread()const{return p?__atomic_load_n(&p->spreadPlusOne,__ATOMIC_ACQUIRE):0;}
  void visible(bool on){if(p)__atomic_store_n(&p->visibleUntil,on?stamp()+400000:0,__ATOMIC_RELEASE);}
  bool requested(uint64_t t){return p&&__atomic_load_n(&p->visibleUntil,__ATOMIC_ACQUIRE)>t;}
  void publish(const Samples& a,uint64_t t){

@@ -3,6 +3,7 @@
 #include "../correction/live-meters.hpp"
 #include "../correction/finger-smoothing.hpp"
 extern "C" void framecurl_smoothing(unsigned);
+extern "C" void framecurl_spread(unsigned);
 extern "C" void framecurl_levels(int*,unsigned);
 extern "C" int framecurl_init(void*);
 extern "C" void framecurl_cleanup();
@@ -777,6 +778,7 @@ public:
         active=true;
 #ifdef FRAME_CURL
         framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
+        framecurl_spread(finger_smoothing::load(statePath("settings-ui/spread.txt"),finger_smoothing::initialSpread));
         framecurl_init(context);
 #endif
         vr::EVRInitError error=vr::VRInitError_None;
@@ -926,11 +928,13 @@ public:
             // disk when hidden so the final release survives a panel close.
             static uint64_t nextSettingRead=0;
             const auto encoded=bus.requested(at)?bus.smoothing():0;
+            const auto fan=bus.requested(at)?bus.spread():0;
+            const bool disk=at>=nextSettingRead;
+            if(disk)nextSettingRead=at+500000;
             if(encoded>=1&&encoded<=101)framecurl_smoothing(encoded-1);
-            else if(at>=nextSettingRead){
-                nextSettingRead=at+500000;
-                framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
-            }
+            else if(disk)framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
+            if(fan>=1&&fan<=101)framecurl_spread(fan-1);
+            else if(disk)framecurl_spread(finger_smoothing::load(statePath("settings-ui/spread.txt"),finger_smoothing::initialSpread));
             if(bus.requested(at)){
                 live_meter::Samples levels;
                 framecurl_levels(levels.data(),levels.size());

@@ -1,5 +1,5 @@
 use super::*;
-const PATHS: [&[u8]; 15] = [
+const PATHS: [&[u8]; 16] = [
     b"/input/capsense/trigger",
     b"/input/capsense/grip",
     b"/input/capsense/ring",
@@ -15,6 +15,7 @@ const PATHS: [&[u8]; 15] = [
     b"/input/capsense/system",
     b"/input/trigger/value",
     b"/input/grip/value",
+    b"/input/capsense/bumper",
 ];
 pub const N: usize = PATHS.len();
 struct Channel {
@@ -131,6 +132,8 @@ fn calibrated(p: u64, c: f32) -> f32 {
     ((c - lo) / (hi - lo)).clamp(0., 1.)
 }
 pub struct Levels {
+    pub pads: [Option<f32>; 4],  // system, view/menu, bumper, trigger
+    pub extra: [Option<f32>; 2], // IP flexion and index spread, normalized
     pub before: [Option<f32>; 2],
     pub windows: [i32; 4],
     pub policy: i32,
@@ -144,6 +147,25 @@ pub struct Levels {
     pub contact: f32,
     pub signal: [f32; 3],
 }
+// These two surfaces cover the same fingertip. Use one raw window for
+// calibration and curl. Preserve the separate readings for lateral spread.
+fn index_contact(trigger: Option<f32>, bumper: Option<f32>) -> Option<f32> {
+    match (trigger, bumper) {
+        (Some(t), Some(b)) => Some(t.max(b)),
+        (t, b) => t.or(b),
+    }
+}
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_index_input(id: u32) -> i32 {
+    if !(1..64).contains(&id) {
+        return -1;
+    }
+    let a = read(id as usize);
+    if a[15].is_none() {
+        return -1;
+    }
+    index_contact(a[0], a[15]).map_or(-1, |x| (x * 1000.).round() as i32)
+}
 pub fn levels(id: usize, mode: u32) -> Levels {
     from_input(id, mode, None)
 }
@@ -156,7 +178,7 @@ pub fn from_input(id: usize, mode: u32, native: Option<[Option<f32>; 4]>) -> Lev
         .unwrap_or(0);
     let raw = [
         if source == 0 { None } else { a[source] },
-        a[0],
+        index_contact(a[0], a[15]),
         a[1],
         a[2],
         a[3],
@@ -202,7 +224,24 @@ pub fn from_input(id: usize, mode: u32, native: Option<[Option<f32>; 4]>) -> Lev
         // Use the calibrated thumb range exactly once, including light touch.
         target[0] = mapped[0];
     }
+    let pads = [a[12], a[11], a[15], a[0]];
+    let keys = [a[12], a[11]].map(|x| x.map(|v| calibrated(ranges[0], v)));
+    let ip = if mode & 8 != 0 {
+        thumb::distal(target[0], keys)
+    } else {
+        None
+    };
+    let spread = if mode & 3 != 0 {
+        // Never feed calibrated curl, mechanical travel, or native bones
+        // back into the ratio. A registered, still untouched pad rests at zero.
+        let bumper = a[15].or_else(|| (BANK[id][15].handle.load(Acquire) != 0).then_some(0.));
+        thumb::index_spread(a[0], bumper)
+    } else {
+        None
+    };
     Levels {
+        pads,
+        extra: [ip, spread],
         contact,
         before,
         windows,
@@ -225,6 +264,13 @@ pub fn targets(id: usize, mode: u32) -> [Option<f32>; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn index_channels_do_not_double_count_or_fabricate_contact() {
+        assert_eq!(index_contact(None, None), None);
+        assert_eq!(index_contact(None, Some(0.6)), Some(0.6));
+        assert_eq!(index_contact(Some(0.4), None), Some(0.4));
+        assert_eq!(index_contact(Some(0.6), Some(0.6)), Some(0.6));
+    }
     #[test]
     fn sides_and_modes() {
         let id = 32;
@@ -350,7 +396,190 @@ mod tests {
         assert_eq!(levels(32, 9).policy, 0);
         framecurl_compensation(false);
         assert_eq!(targets(32, 13)[4], Some(0.3));
+        for (n, path) in [
+            (10, c"/input/capsense/system"),
+            (11, c"/input/capsense/menu"),
+            (12, c"/input/capsense/bumper"),
+        ] {
+            unsafe { framecurl_register(id, h + n, path.as_ptr()) };
+            framecurl_sample(h + n, if n == 11 { 0. } else { 1. });
+        }
+        let x = levels(32, 13);
+        assert_eq!(x.pads, [Some(1.), Some(0.), Some(1.), Some(0.5)]);
+        assert_eq!(x.raw[1], Some(1.));
+        assert_eq!(x.target[1], Some(1.));
+        assert_eq!(framecurl_index_input(id), 1000);
+        framecurl_window(id, 1, 0.2, 0.8);
+        framecurl_compensation(true);
+        for (trigger, bumper, sign) in [(0.5, 0.1, -1.), (0.5, 0.5, 0.), (0.1, 0.5, 1.)] {
+            framecurl_sample(h + 1, trigger);
+            framecurl_sample(h + 12, bumper);
+            let y = levels(32, 13);
+            assert_eq!(y.raw[1], Some(0.5));
+            assert_eq!(framecurl_index_input(id), 500);
+            assert!((y.target[1].unwrap() - 0.5).abs() < 1e-5);
+            let fan = y.extra[1].unwrap() - 0.5;
+            assert!(if sign == 0. {
+                fan.abs() < 1e-6
+            } else {
+                sign * fan > 0.
+            });
+            let native = from_input(32, 29, Some([Some(0.8); 4]));
+            assert_eq!(native.target[1], Some(1.));
+            assert_eq!(native.extra[1], y.extra[1]);
+        }
+        // Light contact drives spread across the entire default curl deadzone.
+        framecurl_window(id, 1, 0.2, 1.);
+        for (t, b, spread, curl) in [
+            (0.2, 0., 0., 0.),
+            (0.05, 0.15, 0.75, 0.),
+            (0., 0.2, 1., 0.),
+            (0., 0.6, 1., 0.5),
+        ] {
+            framecurl_sample(h + 1, t);
+            framecurl_sample(h + 12, b);
+            let y = levels(32, 13);
+            assert_eq!(y.raw[1], Some(t.max(b)));
+            assert!((y.target[1].unwrap() - curl).abs() < 1e-6);
+            assert!((y.extra[1].unwrap() - spread).abs() < 1e-6);
+        }
+        // Identical sensor ratios under changing calibration, physical
+        // pressing, hybrid and native mode must yield identical spread.
+        for (t, b) in [(0.1, 0.3), (0.3, 0.9)] {
+            framecurl_sample(h + 1, t);
+            framecurl_sample(h + 12, b);
+            for (lo, hi) in [(0., 1.), (0.25, 0.7), (0.45, 0.9)] {
+                framecurl_window(id, 1, lo, hi);
+                for press in [0., 0.5, 1.] {
+                    framecurl_sample(h + 5, press);
+                    for mode in [13, 14, 29] {
+                        let y = from_input(
+                            32,
+                            mode,
+                            if mode == 29 {
+                                Some([Some(press); 4])
+                            } else {
+                                None
+                            },
+                        );
+                        assert!((y.extra[1].unwrap() - 0.75).abs() < 1e-6);
+                    }
+                }
+            }
+        }
+        framecurl_compensation(false);
+        assert_eq!(x.extra[0], Some(1.));
+        assert!(x.extra[1].unwrap() > 0.45);
+        assert_eq!(levels(32, 0).extra, [None; 2]);
+        assert_eq!(x.raw[0], Some(0.73));
+        // Compare identical time series under two very different calibration
+        // index windows. Spread sees the raw pair, and both axes use smoothing.
+        let mut states = [smoothing::Tracking::default(); 3];
+        let mut seen_lag = [false; 2];
+        for frame in 0..120 {
+            let ratio = if frame < 25 { 0.2 } else { 0.8 };
+            let near = 0.4 * ratio;
+            let far = 0.4 * (1. - ratio);
+            for (handle, value) in [
+                (h + 10, if frame < 25 { 0. } else { 1. }),
+                (h + 11, if frame < 25 { 1. } else { 0. }),
+                (h + 1, far),
+                (h + 12, near),
+            ] {
+                framecurl_sample(handle, value);
+            }
+            framecurl_compensation(true);
+            let mut outputs = [[None; 2]; 3];
+            for (j, (lo, hi, smooth)) in [(0., 1., 60), (0.6, 0.95, 60), (0.6, 0.95, 0)]
+                .into_iter()
+                .enumerate()
+            {
+                framecurl_window(id, 0, 0., 1.);
+                framecurl_window(id, 1, lo, hi);
+                let y = levels(32, 13);
+                if j > 0 {
+                    assert_eq!(y.target[1], Some(0.));
+                }
+                let mut t = y.target;
+                states[j].apply(&mut t, &mut None, 0.01, smooth);
+                outputs[j] = y.extra;
+                states[j].joints(&mut outputs[j], 0.01, smooth);
+            }
+            assert_eq!(outputs[0], outputs[1]);
+            for i in 0..2 {
+                let instant = outputs[2][i].unwrap();
+                let filtered = outputs[1][i].unwrap();
+                let expected = if i == 1 {
+                    ratio
+                } else if frame < 25 {
+                    0.
+                } else {
+                    1.
+                };
+                assert!((instant - expected).abs() < 1e-6);
+                if frame == 25 {
+                    seen_lag[i] = filtered < instant - 0.1;
+                }
+                if frame == 119 {
+                    assert!((filtered - instant).abs() < 0.001);
+                }
+            }
+        }
+        assert_eq!(seen_lag, [true, true]);
+        framecurl_compensation(false);
+        framecurl_sample(h + 10, 0.);
+        framecurl_sample(h + 11, 1.);
+        assert_eq!(levels(32, 13).extra[0], Some(0.));
+        assert_eq!(levels(32, 13).target[0], x.target[0]);
+        // Even with both index electrodes below the deadzone, its curl
+        // reaches zero while the 3:1 bumper/trigger ratio still opens fingers.
+        framecurl_compensation(true);
+        framecurl_sample(h + 1, 0.05);
+        framecurl_sample(h + 12, 0.15);
+        framecurl_window(id, 1, 0.60, 0.90);
+        for (steam, menu) in [(0.03, 0.01), (0.30, 0.10), (0.90, 0.30)] {
+            framecurl_sample(h + 10, steam);
+            framecurl_sample(h + 11, menu);
+            for (lo, hi) in [(0., 1.), (0.1, 0.5), (0.8, 0.95)] {
+                framecurl_window(id, 0, lo, hi);
+                let y = levels(32, 13);
+                assert_eq!(y.target[1], Some(0.));
+                assert!((y.extra[1].unwrap() - 0.75).abs() < 1e-6);
+                let base = y.target[0];
+                let expected = thumb::distal(
+                    base,
+                    [steam, menu].map(|v| Some(((v - lo) / (hi - lo)).clamp(0., 1.))),
+                );
+                assert_eq!(y.extra[0], expected);
+                if steam <= lo && menu <= lo {
+                    assert_eq!(y.extra[0], base);
+                }
+                assert_eq!(y.raw[0], Some(0.73));
+                assert!(
+                    (y.target[0].unwrap() - ((0.73 - lo) / (hi - lo)).clamp(0., 1.)).abs() < 1e-6
+                );
+            }
+        }
+        framecurl_sample(h + 10, 0.);
+        framecurl_sample(h + 11, 0.);
+        framecurl_window(id, 0, 0., 0.5);
+        let idle = levels(32, 13);
+        assert_eq!(idle.target[0], Some(1.));
+        assert_eq!(idle.extra[0], idle.target[0]);
+        framecurl_sample(h + 10, 0.03);
+        assert_eq!(levels(id as usize, 13).extra[0], idle.target[0]);
+        framecurl_sample(h + 10, 0.);
+        framecurl_sample(h + 11, 0.5);
+        assert_eq!(levels(id as usize, 13).extra[0], Some(0.));
+        framecurl_window(id, 0, 0., 1.);
+        let partial = levels(id as usize, 13);
+        assert!(
+            partial.extra[0].unwrap() > 0.
+                && partial.extra[0].unwrap() < partial.target[0].unwrap()
+        );
+        assert_eq!(levels(32, 5).extra[0], None);
         reset();
+        assert_eq!(levels(32, 13).extra, [None; 2]);
         assert_eq!(targets(32, 9), [None; 5]);
     }
 }

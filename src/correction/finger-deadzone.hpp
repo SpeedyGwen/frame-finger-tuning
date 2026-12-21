@@ -24,6 +24,7 @@ struct DeadzoneSettings {
     double maximum=0.95;
     double updatePerSecond=0.02;
     double fullTouch=1.;
+    double dynamicFloor=0.;
 };
 // One instance per side and finger. State is RAM-only and never writes input.
 class FingerDeadzone {
@@ -33,15 +34,17 @@ public:
     void reset(){baseline=0;acquired=false;}
     bool ready()const{return acquired;}
     bool maps(const DeadzoneSettings& s)const{
-        return s.enabled&&(s.mode==DeadzoneMode::Manual||acquired||s.fullTouch<1.);
+        return s.enabled&&(s.mode==DeadzoneMode::Manual||acquired||s.dynamicFloor>0.||s.fullTouch<1.);
     }
     double threshold(const DeadzoneSettings& s)const{
         if(s.mode==DeadzoneMode::Manual)return s.manual;
-        if(!acquired||baseline==0.)return minimumTouchDeadzone;
-        return std::clamp(baseline+s.margin,minimumTouchDeadzone,std::max(minimumTouchDeadzone,s.maximum));
+        const double low=std::max(minimumTouchDeadzone,s.dynamicFloor);
+        if(!acquired||baseline==0.)return low;
+        return std::clamp(baseline+s.margin,low,std::max(low,s.maximum));
     }
     static bool valid(const DeadzoneSettings& s){
-        return std::isfinite(s.manual)&&std::isfinite(s.margin)&&std::isfinite(s.maximum)&&
+        return std::isfinite(s.dynamicFloor)&&s.dynamicFloor>=0.&&s.dynamicFloor<=s.maximum&&
+            std::isfinite(s.manual)&&std::isfinite(s.margin)&&std::isfinite(s.maximum)&&
             std::isfinite(s.updatePerSecond)&&s.manual>=0&&s.manual<=s.maximum&&
             s.margin>=0&&s.margin<=0.2&&s.maximum>=0&&s.maximum<=0.95&&
             s.updatePerSecond>0&&s.updatePerSecond<=0.2&&std::isfinite(s.fullTouch)&&s.fullTouch>=.25&&s.fullTouch<=1.;

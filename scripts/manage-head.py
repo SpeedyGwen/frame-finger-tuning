@@ -2,7 +2,7 @@
 import math, struct, shutil, fcntl, hashlib, io, json, os, platform, re, signal, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
-VERSION = '0.6.0'
+VERSION = '1.0.0'
 LEGACY = {
     'ab501a32819b6f5057511cea389fb8a8294b2ee17e1936b2f2380530baccfec6':'0.4.1',
     '433e1685fc2fa8a99d9cf02c73cf3a7ab084933ebbd8c86a5832ef3b1a624ad3':'0.5.0',
@@ -370,7 +370,7 @@ def unregister():
 
 PROJECT = 'WhitefoxQAQ/frame-finger-tuning'
 CALIBRATION = ('preferences.txt','language.txt','dynamic-baselines.txt','thumb-space.txt',
-               'thumb-calibration.txt','finger-separation.txt','smoothing.txt')
+               'thumb-calibration.txt','finger-separation.txt','smoothing.txt','spread.txt')
 RECEIPT = 'calibration-owner.json'
 
 def calibration_hashes():
@@ -415,8 +415,9 @@ def settings_plan():
     if 'preferences.txt' in keep and not valid_profile((STATE/'preferences.txt').read_bytes()):
         keep.remove('preferences.txt')
         trace('profile-reset')
-    if 'smoothing.txt' in keep and not re.fullmatch(rb'(?:[0-9]{1,2}|100)',(STATE/'smoothing.txt').read_bytes().strip()):
-        keep.remove('smoothing.txt')
+    for key in ('smoothing.txt','spread.txt'):
+        if key in keep and not re.fullmatch(rb'(?:[0-9]{1,2}|100)',(STATE/key).read_bytes().strip()):
+            keep.remove(key)
     if 'curl-mode.txt' in keep and not valid_mode((STATE/'curl-mode.txt').read_bytes()):
         keep.remove('curl-mode.txt')
     if 'reference.bin' in keep and not valid_reference(STATE/'reference.bin'):

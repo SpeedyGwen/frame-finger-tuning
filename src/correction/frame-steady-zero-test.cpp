@@ -6,12 +6,14 @@ using namespace frame_beta;
 using namespace frame_scalar;
 static uint64_t frames[3]{};
 static bool native=false;
-static int nativeValue=-1;
+static int nativeValue=-1,indexValue=-1;
+extern "C" int framecurl_index_input(unsigned){return indexValue;}
 extern "C" bool framecurl_native4(){return native;}
 extern "C" int framecurl_native_value(unsigned,unsigned){return nativeValue;}
 extern "C" uint64_t framecurl_observations(unsigned id){return frames[id];}
 extern "C" void framecurl_compensation(bool){}
-extern "C" void framecurl_window(unsigned,unsigned,float,float){}
+static float low[3][5]{};
+extern "C" void framecurl_window(unsigned id,unsigned finger,float cutoff,float){low[id][finger]=cutoff;}
 extern "C" void framecurl_sample(unsigned long long,float){}
 static int32_t pass(void*,uint64_t,float,double){return 0;}
 int main(){
@@ -24,6 +26,7 @@ int main(){
   p.fingers[i]={true,true,.2};
  }
  bank.configure(inputs,1000);assert(bank.renewStandalone(p,1,true,1000,1000));
+ assert(low[1][1]==.20f&&low[2][1]==.20f&&low[1][2]==0.f);
  auto sample=[&](unsigned row,float value,uint64_t now){bank.forward(pass,&receiver,inputs[row]->scalar.component,value,0,now);};
  for(unsigned i=0;i<8;i++)sample(i,i==0?0.f:.12f,1010);
  auto trial=[&](uint64_t start,unsigned mask,unsigned active,bool moving=false){
@@ -54,8 +57,23 @@ int main(){
  native=true;nativeValue=210;
  assert(trial(11300,1,1)==1);
  assert(std::abs(bank.baselines()[0]->value-.21)<.001);
+ assert(std::abs(low[1][1]-.23)<.001); // learned floor is higher, never add 20%
  nativeValue=-1;
  assert(trial(13000,1,1)==0);
  assert(std::abs(bank.baselines()[0]->value-.21)<.001);
+ native=false;indexValue=120;
+ assert(trial(14700,1,1)==1);
+ assert(std::abs(bank.baselines()[0]->value-.12)<.001);
+ indexValue=920;
+ assert(trial(16400,1,1)==0);
+ assert(std::abs(bank.baselines()[0]->value-.12)<.001);
+ assert(low[1][1]==.20f&&low[2][1]==.20f);
+ assert(bank.status(17900).cutoff[0]==200);
+ p.fingers[0]={true,false,0.};p.fingers[4]={true,false,.08};
+ assert(bank.renewStandalone(p,2,true,17901,17901));
+ assert(low[1][1]==0.f&&low[2][1]==.08f);
+ frame_settings::resetIndexCurl(p);
+ assert(bank.renewStandalone(p,3,true,17902,17902));
+ assert(low[1][1]==.20f&&low[2][1]==.20f&&p.fingers[1].dynamic);
  puts("PASS live steady readings, no stale hand, saturation, movement and retry mask");
 }

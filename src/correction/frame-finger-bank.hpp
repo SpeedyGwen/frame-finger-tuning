@@ -2,6 +2,7 @@
 #include <cstdint>
 #ifdef FRAME_CURL
 extern "C" bool framecurl_native4();
+extern "C" int framecurl_index_input(unsigned);
 extern "C" int framecurl_native_value(unsigned,unsigned);
 extern "C" void framecurl_window(unsigned,unsigned,float,float);
 extern "C" void framecurl_compensation(bool);
@@ -58,11 +59,16 @@ public:
  struct LearningResult {unsigned row=0,samples=0;bool applied=false;};
 private:
  std::array<std::optional<LearningResult>,8> learningResults{}; // control thread only
- template<class Finger>
- static frame_correction::DeadzoneSettings settingsFor(const Finger& finger){
+ static frame_correction::DeadzoneSettings settingsFor(const frame_settings::Profile& profile,unsigned row){
+  const auto& finger=profile.fingers[row];
   frame_correction::DeadzoneSettings settings;settings.enabled=finger.selected;settings.manual=finger.threshold;
   settings.mode=finger.dynamic?frame_correction::DeadzoneMode::Dynamic:frame_correction::DeadzoneMode::Manual;
   settings.fullTouch=finger.fullTouch;
+#ifdef FRAME_CURL
+  // Reserve light contact for spread during automatic calibration. Manual
+  // thresholds replace this floor, including an explicit zero.
+  if(row%4==0&&finger.dynamic)settings.dynamicFloor=frame_settings::indexDeadzone;
+#endif
   return settings;
  }
  static bool valid(const Binding& b,unsigned row){
@@ -80,7 +86,7 @@ private:
   record.zone.reset();
   const auto& saved=current.baselines[row];
   if(saved&&saved->serial==record.binding.device.serial)
-   record.zone.setLearnedBaseline(saved->value,settingsFor(current.profile.fingers[row]));
+   record.zone.setLearnedBaseline(saved->value,settingsFor(current.profile,row));
  }
 public:
  void restoreBaselines(Baselines values){savedBaselines=std::move(values);}
@@ -129,7 +135,7 @@ public:
    if(r&&r->enabled.load()&&!r->ambiguous.load()&&r->receiver.load()&&now<r->metadataUntil.load()){
     std::unique_lock<std::mutex> lock(r->samples,std::try_to_lock);
     if(lock.owns_lock()){
-     auto settings=settingsFor(profile.fingers[row]);
+     auto settings=settingsFor(profile,row);
      if(r->windowUntil&&(!previous||!previous->on||!next->on||r->windowRevision!=revision||
                           r->windowUntil!=learnUntil||now>=previous->until)){
       r->windowUntil=0;r->sampleCount=0;
@@ -145,7 +151,9 @@ public:
      }
 #ifdef FRAME_CURL
      const bool native4=framecurl_native4();
-     const auto reading=[&]{return native4?framecurl_native_value(r->binding.device.index,row%4):r->rawInput.load();};
+     const int indexValue=row%4==0&&!native4?framecurl_index_input(r->binding.device.index):-1;
+     const auto reading=[&]{return native4?framecurl_native_value(r->binding.device.index,row%4):
+        indexValue>=0?indexValue:r->rawInput.load();};
      if(r->windowUntil&&now<r->windowUntil&&now>=r->lastCheck+140){
       const uint64_t frames=framecurl_observations(r->binding.device.index);
       const int value=reading();
@@ -177,9 +185,10 @@ public:
        stable=current>=0&&end.back()-end.front()<=75&&std::abs(end[1]-current)<=80;
        resting=end[1]/1000.f;
       }
-      // Native calibration must never learn a capacitive zero when bone data is stale.
-      if(native4&&!stable){r->sampleCount=0;}
-      if(native4?stable:(stable||confirmedZero||r->sampleCount>=3)){
+      // A trigger-only fallback must not learn zero while touching the bumper.
+      const bool combined=native4||indexValue>=0;
+      if(combined&&!stable){r->sampleCount=0;}
+      if(combined?stable:(stable||confirmedZero||r->sampleCount>=3)){
 #else
       if(stable||confirmedZero||r->sampleCount>=3){
 #endif
@@ -208,7 +217,7 @@ public:
   // updates a stationary finger when a profile or learned baseline changes.
   if(set)for(unsigned row=0;row<8;++row){
    auto r=(*set)[row];if(!r)continue;
-   const auto settings=settingsFor(next->profile.fingers[row]);
+   const auto settings=settingsFor(next->profile,row);
    const auto& saved=next->baselines[row];
    frame_correction::FingerDeadzone zone;
    if(saved&&saved->serial==r->binding.device.serial)zone.setLearnedBaseline(saved->value,settings);
@@ -255,7 +264,7 @@ public:
    std::unique_lock<std::mutex> lock(r->samples,std::try_to_lock);
    if(lock.owns_lock()&&c&&r->settingsRevision==c->revision){
     if(r->zone.ready())out.learned|=1u<<i;
-    const auto settings=settingsFor(c->profile.fingers[i]);
+    const auto settings=settingsFor(c->profile,i);
     if(out.on&&r->zone.maps(settings))
      out.cutoff[i]=static_cast<int>(std::lround(r->zone.threshold(settings)*1000));
    }
@@ -284,7 +293,7 @@ public:
   if(lock.owns_lock()){
    if(c)loadZone(*record,*c,row);
    if(allowCorrection&&c&&c->on&&now>=c->issued&&now<c->until&&now<record->metadataUntil.load()&&witnessed==address){
-    auto settings=settingsFor(c->profile.fingers[row]);
+    auto settings=settingsFor(c->profile,row);
     output=static_cast<float>(record->zone.map(input,settings));
    }
   }
@@ -298,7 +307,7 @@ public:
   if(allowCorrection&&result==0&&witnessed==address&&c&&c->on&&(c->learn==static_cast<int>(row)||c->learn==learnAllFingers)&&
      now>=c->issued&&now<c->until&&now<c->learnUntil&&now<record->metadataUntil.load()&&
      record->enabled.load()&&!record->ambiguous.load()){
-   auto settings=settingsFor(c->profile.fingers[row]);
+   auto settings=settingsFor(c->profile,row);
    if(lock.owns_lock()&&settings.enabled&&settings.mode==frame_correction::DeadzoneMode::Dynamic&&
       input<=settings.maximum&&record->windowUntil==c->learnUntil&&record->windowRevision==c->revision&&
       record->sampleCount<record->learningSamples.size())

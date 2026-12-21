@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 pub const USER: &str = "steamos";
 pub const GUIDE: &str = "https://partner.steamgames.com/doc/steamhardware/steamframe/setup";
 pub const INVALID: &str = "请填写头显的局域网 IPv4 地址。";
-const CONNECT: &str = "无法连接头显。请检查 IP、网络和头显 SSH 设置。";
+pub(super) const CONNECT: &str = "无法连接头显。请检查 IP、网络和头显 SSH 设置。";
 const AUTH: &str = "登录失败。请检查头显用户密码，或重新输入后再试。";
 const TRUST: &str = "主机指纹不匹配或未获确认，已停止登录。";
 const PC: &str = "未能读取 SteamVR 安装路径或配置，请确认电脑已安装并初始化 SteamVR。";
@@ -515,7 +515,7 @@ fn problem(code: &str) -> &'static str {
         "cleanup" => "旧面板注销失败，请重启头显 SteamVR 后再试。",
         "restore" => "自动恢复未完成，已保留迁移备份。请复制执行日志。",
         "install" => "头显驱动安装失败，请检查磁盘空间和 SteamVR 状态。",
-        "invalid" | "incomplete" => "无法读取头显插件状态，请尝试一键安装。",
+        "invalid" | "incomplete" => "无法读取头显插件状态，请尝试重新安装。",
         "absent" => "未安装头显驱动，请先点击一键安装。",
         "timeout" => TIMEOUT,
         "remove" => "头显卸载未完成，请检查面板是否已退出。",
@@ -657,7 +657,7 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
         .manage(if installing { "inspect" } else { "query" }, false)
         .await?;
     #[cfg(test)]
-    if action == "query" {
+    if action == "query" && typed {
         let reply=connection.request("python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'".into(),PAYLOAD).await?;
         assert_eq!(
             std::str::from_utf8(&reply).unwrap().trim(),
@@ -679,7 +679,7 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     drop(login);
     if action == "query" {
         return Ok(if before["repair"] == true {
-            "发现旧版或残留文件，请点击一键安装以清理并重装。"
+            "发现旧版或残留文件，请点击安装按钮以清理并重装。"
         } else if before["version"] == "none" {
             "头显未安装，可直接点击一键安装。"
         } else if before["disabled"] == true {

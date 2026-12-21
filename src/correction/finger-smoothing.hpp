@@ -7,17 +7,17 @@
 #include <unistd.h>
 
 namespace finger_smoothing {
-constexpr int initial=40;
-constexpr double left=346, right=910, y=1075;
+constexpr int initial=40,initialSpread=50;
+constexpr double left=346, right=910, y=1075, spreadY=1149;
 inline int percent(double x){
     return int(std::lround(std::clamp((x-left)/(right-left),0.,1.)*100.));
 }
-inline bool hit(double x,double py){
+inline bool hit(double x,double py,double y=finger_smoothing::y){
     return x>=left-20&&x<=right+20&&py>=y-32&&py<=y+32;
 }
-inline int load(const std::string& path){
+inline int load(const std::string& path,int fallback=initial){
     std::ifstream in(path);int value=0;std::string extra;
-    return (in>>value)&&value>=0&&value<=100&&!(in>>extra)?value:initial;
+    return (in>>value)&&value>=0&&value<=100&&!(in>>extra)?value:fallback;
 }
 inline bool save(const std::string& path,int value){
     if(value<0||value>100)return false;

@@ -8,6 +8,13 @@
 namespace frame_settings {
 struct Finger {bool selected=false,dynamic=false;double threshold=.2,fullTouch=1.;};
 struct Profile {bool requested=false;std::array<Finger,8> fingers{};uint64_t baselineReset=0;};
+inline constexpr double indexDeadzone=.20;
+inline void resetIndexCurl(Profile& profile){
+    for(unsigned row:{0u,4u}){
+        auto& f=profile.fingers[row];
+        f.selected=true;f.dynamic=false;f.threshold=indexDeadzone;
+    }
+}
 inline bool hasFullTouch(unsigned row){return row<8;}
 inline bool parse(const std::string& text,Profile& result){
     if(text.size()>4096)return false;

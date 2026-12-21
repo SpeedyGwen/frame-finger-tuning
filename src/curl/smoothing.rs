@@ -16,6 +16,7 @@ struct Axis {
 pub struct Tracking {
     curls: [Option<Axis>; 5],
     pad: [Option<Axis>; 2],
+    joints: [Option<Axis>; 2],
 }
 
 fn alpha(dt: f32, hz: f32) -> f32 {
@@ -89,6 +90,24 @@ fn sample(state: &mut Option<Axis>, x: f32, dt: f32, amount: f32) -> f32 {
 impl Tracking {
     pub fn reset_fingers(&mut self) {
         self.curls[1..].fill(None);
+        self.joints[1] = None;
+    }
+    // Filter the two inferred DOFs separately, once, at the same timestamp
+    // and strength as the existing curl channels.
+    pub fn joints(&mut self, v: &mut [Option<f32>; 2], dt: f32, percent: u32) {
+        if percent == 0 || !(0.0..0.09).contains(&dt) {
+            self.joints = [None; 2];
+        }
+        if percent == 0 {
+            return;
+        }
+        for (state, value) in self.joints.iter_mut().zip(v) {
+            if let Some(x) = value {
+                *x = sample(state, *x, dt.max(0.0001), percent.min(100) as f32 * 0.01);
+            } else {
+                *state = None;
+            }
+        }
     }
     pub fn apply(
         &mut self,
@@ -170,6 +189,21 @@ mod tests {
             update(&mut state, 40, 0.01, 1.);
         }
         assert!(update(&mut state, 40, 0.01, 1.) > 0.9);
+    }
+    #[test]
+    fn joint_filters_reset_and_bypass() {
+        let mut state = Tracking::default();
+        let mut x = [Some(0.); 2];
+        state.joints(&mut x, 0.01, 50);
+        x = [Some(1.); 2];
+        state.joints(&mut x, 0.01, 50);
+        assert!(x[0].unwrap() < 0.5);
+        x = [Some(1.), None];
+        state.joints(&mut x, 0.01, 0);
+        assert_eq!(x, [Some(1.), None]);
+        x = [Some(0.2), Some(0.8)];
+        state.joints(&mut x, 0.01, 50);
+        assert_eq!(x, [Some(0.2), Some(0.8)]);
     }
     #[test]
     fn switching_inputs_preserves_thumb_filter() {

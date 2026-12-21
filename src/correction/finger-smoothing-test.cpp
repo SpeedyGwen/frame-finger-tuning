@@ -11,13 +11,16 @@ int main(){
     char tmp[]="/tmp/fft-slider-XXXXXX";
     assert(mkdtemp(tmp));
     std::string path=std::string(tmp)+"/smoothing.txt";
-    assert(load(path)==initial);
+    assert(load(path)==initial&&load(path,initialSpread)==50);
+    assert(!hit(left,y,spreadY)&&!hit(right,spreadY)&&hit(right,spreadY,spreadY));
     assert(setenv("XDG_RUNTIME_DIR",tmp,1)==0);
     {
         live_meter::Bus panel,driver;
         assert(driver.smoothing()==0);
         for(int i=0;i<=100;i++){
             panel.setSmoothing(i);
+            panel.setSpread(100-i);
+            assert(driver.spread()==unsigned(101-i));
             assert(driver.smoothing()==unsigned(i+1));
             assert(save(path,i)&&load(path)==i);
         }
@@ -28,7 +31,7 @@ int main(){
         }
     }
     assert(unlink(path.c_str())==0);
-    assert(unlink((std::string(tmp)+"/frame-finger-meters-v3").c_str())==0);
+    assert(unlink((std::string(tmp)+"/frame-finger-meters-v5").c_str())==0);
     assert(rmdir(tmp)==0);
     std::cout<<"PASS slider geometry, live values, persistence and default\n";
 }

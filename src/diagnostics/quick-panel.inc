@@ -5,7 +5,7 @@ if(!onlyMeters){
     const bool needRestart=startupIssue=="RESTART_REQUIRED"||compatLine=="restart_required";
     const auto tr=[&](const char* zh,const char* en){return std::string(chinese?zh:en);};
     const auto liveState=waitingReferences?tr(cj("等待参考姿态","基準姿勢を待機中"),"Waiting for poses"):needRestart?tr(cj("需要重启","再起動が必要"),"Restart needed"):rejected?tr(cj("使用原生输入","標準入力"),"Native input"):ready?tr(cj("输入就绪","入力準備完了"),"Input ready"):!profile.requested?tr(cj("补偿已关","補正オフ"),"Correction off"):tr(cj("等待输入","入力待ち"),"Waiting for input");
-    guide::fit(cr,28,64,390,38,tr(cj("Frame 指尖调校","Frame 指の調整"),"Frame Finger Tuning"));
+    guide::fit(cr,28,64,390,38,tr(cj("Frame 指尖调校","Frame 指の調整"),"Frame Finger Tuning")+"  v1.0.0");
     guide::fit(cr,435,60,226,22,liveState,ready?.41:1.,ready?.92:.81,ready?.74:.49);
     guide::action(cr,buttons,700,680,21,238,59,tr(cj("精细调节","詳細設定"),"Fine tuning"));
     guide::action(cr,buttons,106,938,21,235,59,"中文 / EN / 日本語");

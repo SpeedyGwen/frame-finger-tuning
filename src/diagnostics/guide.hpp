@@ -31,11 +31,12 @@ inline void action(cairo_t* cr,std::vector<Button>& buttons,int id,double x,doub
  if(state==1)fit(cr,x+8,y+h/2+9,w-16,26,label,.045,.14,.15,true);
  else fit(cr,x+10,y+h/2+8,w-20,23,label,state<0?.59:.92,state<0?.66:.97,state<0?.70:.98,true);
 }
-inline void smoothingSlider(cairo_t* cr,bool zh,int percent,bool drag){
+inline void smoothingSlider(cairo_t* cr,bool zh,int percent,bool drag,bool spread=false){
  using namespace finger_smoothing;
+ const double y=spread?spreadY:finger_smoothing::y;
  const double x=left+(right-left)*percent/100.;
  box(cr,26,y-32,1148,64,14,.09,.145,.19);
- fit(cr,46,y+8,152,24,zh?cj("手指平滑","指の平滑化"):"Smoothing");
+ fit(cr,46,y+8,152,24,spread?(zh?cj("手指开合","指の開き"):"Finger spread"):(zh?cj("手指平滑","指の平滑化"):"Smoothing"));
  fit(cr,194,y+9,92,27,std::to_string(percent)+"%",.38,.94,.78,true);
  fit(cr,275,y+7,48,18,"0",.70,.81,.90,true);
  box(cr,left,y-5,right-left,10,5,.19,.28,.36);
@@ -47,8 +48,8 @@ inline void smoothingSlider(cairo_t* cr,bool zh,int percent,bool drag){
  cairo_arc(cr,x,y,drag?18:15,0,6.283185);cairo_set_source_rgb(cr,.38,.94,.78);cairo_fill(cr);
  cairo_arc(cr,x,y,6,0,6.283185);cairo_set_source_rgb(cr,.06,.19,.20);cairo_fill(cr);
  fit(cr,931,y+7,55,18,"100",.70,.81,.90,true);
- fit(cr,994,y-2,163,17,zh?cj("全指防抖 · 0% 关","全指補正 · 0% オフ"):"All fingers · 0% off",.80,.88,.94,true);
- fit(cr,994,y+20,163,16,zh?cj("越平滑，延迟越高","強いほど遅延増"):"Smoother = more lag",.65,.77,.88,true);
+ fit(cr,994,y-2,163,17,spread?(zh?cj("肩键张开","肩ボタンで開く"):"Bumper opens"):(zh?cj("全指防抖 · 0% 关","全指補正 · 0% オフ"):"All fingers · 0% off"),.80,.88,.94,true);
+ fit(cr,994,y+20,163,16,spread?(zh?cj("扳机收拢 · 0% 关","トリガーで閉じる"):"Trigger closes · 0% off"):(zh?cj("越平滑，延迟越高","強いほど遅延増"):"Smoother = more lag"),.65,.77,.88,true);
 }
 inline void banner(cairo_t* cr,const std::string& label,bool warn,double y){
  box(cr,26,y,1148,66,12,warn?.26:.06,warn?.19:.24,warn?.12:.23);
