@@ -11,7 +11,10 @@ use std::{
 pub type Packet = [u8; 1992];
 pub const PERIOD: Duration = Duration::from_millis(10);
 const DELAY: Duration = Duration::from_millis(18);
-const STALE: Duration = Duration::from_millis(75);
+// Never blend across a discontinuity. A short network stall can outlast
+// the interpolation window without requiring a switch to native poses.
+const SEGMENT: Duration = Duration::from_millis(75);
+const HOLD: Duration = Duration::from_millis(150);
 #[cfg(windows)]
 #[link(name = "winmm")]
 extern "system" {
@@ -88,17 +91,19 @@ impl Queue {
         if let (Some((previous, last)), Some(arrival)) = (self.frames.back(), self.arrival) {
             let stamp = |v: &Packet| u16::from_le_bytes([v[6], v[7]]) as u32;
             let (a, b) = (stamp(last), stamp(&p));
+            // A repeated capture is not evidence of a fresh hand, even after
+            // a stall. Mask changes and explicit stop packets take priority.
+            if a != 0 && a == b && last[..6] == p[..6] && p[5] != 0 {
+                return;
+            }
             if last[..6] != p[..6]
-                || when.saturating_duration_since(arrival) > STALE
+                || when.saturating_duration_since(arrival) > SEGMENT
                 || (a == 0) != (b == 0)
             {
                 self.frames.clear();
             } else if a != 0 && p[5] != 0 {
                 let delta = (b + 65535 - a) % 65535;
-                if delta == 0 {
-                    return;
-                }
-                if delta > 75 {
+                if u128::from(delta) > SEGMENT.as_millis() {
                     self.frames.clear();
                 } else {
                     let proposed = *previous + Duration::from_millis(delta.into());
@@ -123,7 +128,7 @@ impl Queue {
     }
     fn sample(&mut self, now: Instant) -> Option<(Packet, bool)> {
         let (last, b) = self.frames.back()?;
-        if now.saturating_duration_since(self.arrival?) > STALE {
+        if now.saturating_duration_since(self.arrival?) > HOLD {
             return None;
         }
         let when = now.checked_sub(DELAY)?;
@@ -180,6 +185,9 @@ fn run(
     let mut intervals = VecDeque::with_capacity(4);
     let mut direct = false;
     let mut last_flags = 0;
+    let mut held_ticks = 0u64;
+    let mut expirations = 0u64;
+    let mut gap_ms = 0u128;
     loop {
         let now = Instant::now();
         if now < next {
@@ -190,6 +198,9 @@ fn run(
             match rx.try_recv() {
                 Ok((ts, packet)) => {
                     direct = packet[6] != 0 || packet[7] != 0;
+                    if let Some(last) = q.arrival.filter(|_| last_flags != 0) {
+                        gap_ms = gap_ms.max(ts.saturating_duration_since(last).as_millis());
+                    }
                     q.push(ts, packet);
                     reads += 1;
                 }
@@ -211,6 +222,15 @@ fn run(
             })
         };
         let flags = output.as_ref().map_or(0, |(p, _)| p[5]);
+        if last_flags != 0 && output.is_none() && !done {
+            expirations += 1;
+        }
+        if flags != 0
+            && q.arrival
+                .is_some_and(|t| now.saturating_duration_since(t) > SEGMENT)
+        {
+            held_ticks += 1;
+        }
         if flags != 0 && !timer.0 {
             #[cfg(windows)]
             {
@@ -267,7 +287,7 @@ fn run(
                     (a.0 + b.0, a.1 + b.1, a.2 + b.2, a.3 + b.3, a.4 + b.4)
                 });
             let rate = count as f32 / period.max(0.001);
-            let status=format!("target_hz=100 input_hz={:.2} output_hz={rate:.2} valid_hz={rate:.2} interpolated={blended} missed={misses} hands={flags} buffer_ms={} direct={} pid={}\n",input as f32/period.max(0.001),DELAY.as_millis(),direct as u8,std::process::id());
+            let status=format!("target_hz=100 input_hz={:.2} output_hz={rate:.2} valid_hz={rate:.2} interpolated={blended} held_ticks={held_ticks} expirations={expirations} max_gap_ms={gap_ms} missed={misses} hands={flags} buffer_ms={} direct={} pid={}\n",input as f32/period.max(0.001),DELAY.as_millis(),direct as u8,std::process::id());
             let _ = updates.try_send(status);
             mark = now;
             reads = 0;
@@ -305,7 +325,11 @@ mod tests {
             .unwrap()
             .0;
         assert!((f(&y, 8) - 0.5).abs() < 0.01);
-        assert!(q.sample(start + Duration::from_millis(96)).is_none());
+        assert_eq!(
+            f(&q.sample(start + Duration::from_millis(96)).unwrap().0, 8),
+            1.
+        );
+        assert!(q.sample(start + Duration::from_millis(171)).is_none());
     }
     #[test]
     fn step_and_single_hand_are_not_blended_with_old_data() {
@@ -378,12 +402,33 @@ mod tests {
         let (v, m) = q.sample(t(28)).unwrap();
         assert!(m);
         assert!((f(&v, 8) - 0.5).abs() < 0.00001);
-        assert!(q.sample(t(97)).is_none());
+        assert_eq!(q.sample(t(97)).unwrap(), (hand(1.), false));
         q.push(t(100), hand(1.));
         let mut stop = hand(0.);
         stop[5] = 0;
         q.push(t(101), stop);
         assert_eq!(q.sample(t(102)).unwrap().0[5], 0);
+    }
+    #[test]
+    fn brief_gaps_hold_without_blending_or_extending_duplicates() {
+        let mut q = Queue::default();
+        let start = Instant::now();
+        let t = |ms| start + Duration::from_millis(ms);
+        let mut first = hand(0.8);
+        first[6] = 7;
+        q.push(start, first);
+        for ms in [76, 90, 120, 150] {
+            q.push(t(ms), first);
+            assert_eq!(q.sample(t(ms)).unwrap(), (first, false));
+        }
+        assert!(q.sample(t(151)).is_none());
+        let mut new = hand(0.2);
+        new[6] = 8;
+        q.push(t(155), new);
+        assert_eq!(q.sample(t(155)).unwrap(), (new, false));
+        new[5] = 0;
+        q.push(t(156), new);
+        assert_eq!(q.sample(t(156)).unwrap().0[5], 0);
     }
     #[test]
     fn resample_60_to_100() {

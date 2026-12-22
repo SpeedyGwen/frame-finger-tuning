@@ -2,11 +2,31 @@
 
 [English](README.md) · [简体中文](README.zh.md) · **日本語**
 
-[Windows x64 版 v1.0.0 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.0.0/FrameFingerTuning-1.0.0.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[Windows x64 版 v1.1.0 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [ビルドの検証](#github-actions-ビルドの検証)
+
+[![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
 
 Steam Frame 純正コントローラーの静電容量センサーを使い、両手の指を滑らかに曲げ伸ばしできるようにします。ヘッドセット内で 10 本の指を調整できます。単体で遊ぶ場合も、Steam Link 経由で手の骨格入力に対応した PCVR ゲームを遊ぶ場合も使用できます。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。[SgZincanya/frame-finger-tuning の 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) をベースに開発した、Valve とは独立したコミュニティプロジェクトです。Windows 実行ファイルは未署名です。
+
+## 1.1.0 の変更点
+
+**FrameFingerTuning-1.1.0.exe** で両側を更新します。ヘッドセットの更新前に SteamVR の再起動を確認します。キャンセルすると導入は行いません。PC 側で SteamVR を起動中にドライバーを更新した場合は、一度再起動してください。
+
+**指の開き**　スライダーの右のボタンで「全指」「親指以外」「人差し指のみ」を切り替えます。不感帯は別のボタンで設定できます。肩ボタンとトリガーで方向を決め、握るほど開きを抑えます。半分握ると約 91%、握り切ると約 13% の開き幅になります。
+
+**バックグラウンド**　「アプリを終了」を押して 5 秒以内に「バックグラウンド」を選ぶか、ダッシュボードの閉じるボタンを押します。パネルとアイコンを隠しても追跡は続きます。再び起動するとパネルが戻ります。
+
+**同期と診断**　PC のホーム画面には SteamVR に正常に送信できた毎秒の回数を左右別に表示します。分割されたデータを復元し、通信の遅れは最長 150 ms まで直前の姿勢を保持します。切断すると解除します。「実行ログ → アドオンを確認」で登録、読み込み、入力の処理元を確認できます。ログイン情報がない場合は PC のみ確認します。
+
+4 本の指はそれぞれ静電容量入力を優先し、サンプルがない指だけ SteamVR 標準の曲げ量を使います。ゼロや一定の値も有効です。親指の設定は維持されます。青いバーと調整には実際のセンサー値だけを使います。
+
+トリガーから指を離しても値が残る場合は補正を有効にし、人差し指の不感帯を設定して「指の開き」の横の「不感帯」をオンにします。両方の信号から不感帯を引いて開き具合を計算します。
+
+PC アプリは起動時に GitHub の最新版を確認し、ダウンロード先を表示します。入力とプラグインの診断は「版を確認」の後で実行ログをご覧ください。
+
+![1.1.0 · Finger spread](docs/spread-controls.png)
 
 ## 1.0.0 の変更点
 
@@ -14,11 +34,9 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 
 **人差し指の曲げ** は肩ボタンとトリガーの大きい方を調整して使います。初期の不感帯は 20% で、軽く触れるだけで指の開きを調整できます。自動調整では 20% と実測値の大きい方を使います。詳細設定で手動で下げられます。
 
-**指の開き** は両者の生の比率で決まり、肩ボタン側で開き、トリガー側で閉じます。同じ値の場合は中立です。人差し指の不感帯や曲げ量は開きに影響しません。開きの初期値は 50% で、0% で無効になります。
+**指の開き** は両者の生の比率で決まり、肩ボタン側で開き、トリガー側で閉じます。同じ値の場合は中立です。現行版の不感帯と握りによる変化は上記のとおりです。開きの初期値は 50% で、0% で無効になります。
 
 **指の平滑化** は曲げ、親指の先、位置、指の開きに個別に適用します。0% で停止します。青いバーと調整用の測定値には影響しません。
-
-**0.6.0 からの更新**　**FrameFingerTuning-1.0.0.exe** を開き、「まとめて更新」を選びます。PC ドライバーと同期アプリに変更はないため、ヘッドセットだけでも更新できます。調整値は保持されます。
 
 PC アプリは前回ペアリングしたアドレスを表示します。そのアドレスの SSH ログイン情報を保存している場合、指紋とバージョンを自動で確認します。オフライン時は最大 2 回再試行します。IP が変わった場合は手動で選び直してください。自動接続でドライバーのインストールや再起動は行いません。
 
@@ -29,8 +47,6 @@ PC アプリは前回ペアリングしたアドレスを表示します。そ�
 SteamVR のダッシュボードを開いても、[ヘッドセットのドライバー](src/curl/relay.rs) から手のデータを転送します。PC は取得時刻に合わせて補間し、揺れを軽減します。送信レートは約 250 ミリ秒ごとに更新されます。0 Hz は有効な入力なし、横線は統計待ちを示します。
 
 OpenVR が InvalidHandle を返した場合、ヘッドセット内の SteamVR ファイルから基準姿勢の読み込みを試みます。
-
-「簡単キャリブレーション」または「詳細設定」で **4 指の標準入力** をオンにすると、親指を除く 4 指の曲げ量を SteamVR の関節回転から推定します。青いバーは常に静電容量の生値、緑は出力です。親指の曲げと位置にもぶれ補正が適用されます。調整、連動補正、平滑化と親指の設定を維持します。オフにすると以前の入力に戻ります。調整値は共通なので、比較中は変更しないでください。
 
 下部の **指の平滑化** で両手の全指の平滑化とぶれ補正をまとめて調整できます。初期値は 40% です。離した直後の揺れが気になる場合は右へ、握り直しの遅れが気になる場合は左へ動かしてください。0% で両方をオフにできます。青いバーと調整用の測定値には影響しません。
 
@@ -64,6 +80,8 @@ OpenVR が InvalidHandle を返した場合、ヘッドセット内の SteamVR �
 
 ## ヘッドセットでの調整
 
+簡単設定または詳細設定で「アプリを終了」を押し 5 秒以内に「バックグラウンド」を選択するか、ダッシュボード下部の閉じるボタンを押すと、補正を保ちながらパネルとアイコンを非表示にできます。アプリを再度起動するとパネルに戻れます。「アプリを終了」を確定すると補正が停止します。
+
 | 手順 | 操作 |
 | --- | --- |
 | 開いた位置 | トリガーを離し、親指を浮かせます。3 秒間で準備し、楽に手を開いて 1.5 秒間保持します。同じ画面での再試行は未完了の指だけが対象です。 |
@@ -79,7 +97,7 @@ OpenVR が InvalidHandle を返した場合、ヘッドセット内の SteamVR �
 
 - **入力とゼロ点**　[C++ の入力処理](src/correction/frame-finger-bank.hpp) がコントローラーを識別し、各指の範囲を管理します。ゼロ点の測定中は、静電容量が変化しなくても同じ手から新しい骨格フレームが届いていれば安定した値を採用できます。
 - **骨格の生成**　[Rust の入力処理](src/curl/channels.rs) は生の値からゼロ点を引き、有効範囲で割って 0〜1 に制限します。[連動補正](src/curl/separation.rs) は弱い側の信号から隣の指の影響を差し引きます。[親指の位置推定](src/curl/thumb.rs) は 3 領域の信号から付け根のローカル Y 軸まわりの回転を求め、[基準姿勢の補間](src/curl/poses.rs) と組み合わせます。
-- **PCVR 同期**　[ヘッドセットのサービス](scripts/auto-host.py) は Steam Link の接続先と一致するペアリング済み PC に TLS で送信します。[受信側](scripts/interpolate.rs) は 18 ms のバッファを使い、100 Hz を目標に補間します。75 ms 以上更新がなければ古い値の使用を停止します。ゲームの描画速度やセンサーの測定頻度とは異なります。
+- **PCVR 同期**　[ヘッドセットのサービス](scripts/auto-host.py) は Steam Link の接続先と一致するペアリング済み PC に TLS で送信します。[受信側](scripts/interpolate.rs) は 18 ms のバッファを使い、100 Hz を目標に補間します。75 ms を超える間隔では補間せず、通信が途切れると最長 150 ms 姿勢を保持します。切断時は解除します。ゲームの描画速度やセンサーの測定頻度とは異なります。
 - **登録**　SteamVR の起動中は [OpenVR Applications](scripts/autostart.rs)、停止中は [設定ファイルの更新](scripts/pc_config.rs) によって自動起動を登録します。ドライバー登録には SteamVR の `vrpathreg` を使用します。
 
 ## 互換性と復元
@@ -88,6 +106,21 @@ OpenVR が InvalidHandle を返した場合、ヘッドセット内の SteamVR �
 
 - 手が動かない場合は両コントローラーを起動し、パネルを閉じて同期を確認します。不具合の報告には「実行ログ」の要約とバージョン、モード、再現手順を添えてください。パスワードやペアリング情報の共有は避けてください。
 - 無効化しても調整結果とペアリングは残ります。アンインストールすると両側のドライバー登録、この PC のペアリング、選択したアドレスの資格情報を削除し、この派生版の調整値のみ保持します。ヘッドセットの SteamVR が再起動します。PC 側も起動中なら再起動してください。ヘッドセット側の削除は他の PC にも影響します。
+
+## GitHub Actions ビルドの検証
+
+GitHub にログインし、`main` で成功した[公開ビルド](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)を開きます。**Artifacts** の **FrameFingerTuning-Windows-x64** をダウンロードし、ZIP を展開してください。[ワークフロー](.github/workflows/build.yml)は Linux ARM64 でヘッドセット用ファイルを作成し、Windows でハッシュを確認してからインストーラーをビルドし、テストします。PR では証明を発行しません。
+
+展開先で次のコマンドを実行し、EXE の SHA-256 を実行結果の概要と同梱のファイルで照合します。2 行目にはログイン済みの [GitHub CLI](https://cli.github.com/) が必要です。表示されたコミットがビルドのものと一致することを確認してください。別のバージョンではファイル名を変更してください。
+
+```powershell
+Get-FileHash .\FrameFingerTuning-1.1.0.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.0.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+**build-provenance** には EXE と ARM64 アーカイブの署名付き証明が含まれています。後で検証できるよう、ファイルと一緒に保存できます。
+
+従来の v1.1.0 リリースはこの仕組みの導入前に公開されたため、付属のチェックサムをご利用ください。[ビルドの証明](https://github.com/WhitefoxQAQ/frame-finger-tuning/attestations)はソースとワークフローを確認するものです。Windows のコード署名や Defender の判定を保証するものではありません。
 
 ## ビルドとテスト
 
@@ -101,3 +134,5 @@ cargo fetch --locked
 ```
 
 [MIT ライセンス](LICENSE) · [出典](NOTICE.md) · [OpenVR ライセンス](third_party/openvr-driver/LICENSE) · [サードパーティの表示](scripts/THIRD-PARTY-NOTICES.txt)
+
+[TheValkyrja](https://github.com/TheValkyrja) さんによる[バックグラウンド動作](https://github.com/WhitefoxQAQ/frame-finger-tuning/pull/5)、[指の開き](https://github.com/WhitefoxQAQ/frame-finger-tuning/pull/9)、[再起動の確認](https://github.com/WhitefoxQAQ/frame-finger-tuning/pull/6)の提案を取り入れました。

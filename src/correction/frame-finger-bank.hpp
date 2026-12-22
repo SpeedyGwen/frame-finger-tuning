@@ -1,9 +1,7 @@
 #pragma once
 #include <cstdint>
 #ifdef FRAME_CURL
-extern "C" bool framecurl_native4();
 extern "C" int framecurl_index_input(unsigned);
-extern "C" int framecurl_native_value(unsigned,unsigned);
 extern "C" void framecurl_window(unsigned,unsigned,float,float);
 extern "C" void framecurl_compensation(bool);
 extern "C" uint64_t framecurl_observations(unsigned);
@@ -150,10 +148,8 @@ public:
 #endif
      }
 #ifdef FRAME_CURL
-     const bool native4=framecurl_native4();
-     const int indexValue=row%4==0&&!native4?framecurl_index_input(r->binding.device.index):-1;
-     const auto reading=[&]{return native4?framecurl_native_value(r->binding.device.index,row%4):
-        indexValue>=0?indexValue:r->rawInput.load();};
+     const int indexValue=row%4==0?framecurl_index_input(r->binding.device.index):-1;
+     const auto reading=[&]{return indexValue>=0?indexValue:r->rawInput.load();};
      if(r->windowUntil&&now<r->windowUntil&&now>=r->lastCheck+140){
       const uint64_t frames=framecurl_observations(r->binding.device.index);
       const int value=reading();
@@ -186,7 +182,7 @@ public:
        resting=end[1]/1000.f;
       }
       // A trigger-only fallback must not learn zero while touching the bumper.
-      const bool combined=native4||indexValue>=0;
+      const bool combined=indexValue>=0;
       if(combined&&!stable){r->sampleCount=0;}
       if(combined?stable:(stable||confirmedZero||r->sampleCount>=3)){
 #else
@@ -284,10 +280,6 @@ public:
    }
   // Observation records only real successful calls; false cannot map or learn.
   const auto address=reinterpret_cast<uintptr_t>(receiver);
-#ifdef FRAME_CURL
-  // Preserve the original scalar when the skeleton, not this scalar, is calibrated.
-  if(framecurl_native4())allowCorrection=false;
-#endif
   const auto witnessed=record->receiver.load();float output=input;
   std::unique_lock<std::mutex> lock(record->samples,std::try_to_lock);
   if(lock.owns_lock()){

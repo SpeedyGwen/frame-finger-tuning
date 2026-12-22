@@ -10,6 +10,8 @@ for check in finger-smoothing-test frame-steady-zero-test frame-finger-bank-test
   g++ -std=c++17 -Wall -Wextra -Werror -O2 "src/correction/$check.cpp" -o "$stage/$check"
   "$stage/$check"
 done
+g++ -std=c++17 -Wall -Wextra -Werror -O2 src/diagnostics/panel-lifecycle-test.cpp -o "$stage/panel-test"
+"$stage/panel-test"
 FRAME_CURL=1 CURL_CROSS=0 FRAME_FINGER_RELEASE=1 FRAME_COMPAT_STRUCTURAL_AUDIT=1 FRAME_COMPAT_OBSERVATION_UI=1 sh scripts/build-frame-finger.sh "$stage/release"
 strip --strip-unneeded "$stage/release/driver_frame_finger_standalone.so" "$stage/release/frame-finger-settings-beta" "$stage/release/frame-release-dashboard"
 python3 scripts/package-frame-runtime-candidate.py "$stage/release" "$stage/base.tar.gz"

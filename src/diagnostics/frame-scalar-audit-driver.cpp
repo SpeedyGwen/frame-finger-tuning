@@ -4,6 +4,8 @@
 #include "../correction/finger-smoothing.hpp"
 extern "C" void framecurl_smoothing(unsigned);
 extern "C" void framecurl_spread(unsigned);
+extern "C" void framecurl_spread_mode(unsigned);
+extern "C" void framecurl_spread_deadzone(bool);
 extern "C" void framecurl_levels(int*,unsigned);
 extern "C" int framecurl_init(void*);
 extern "C" void framecurl_cleanup();
@@ -11,6 +13,7 @@ extern "C" void framecurl_frame();
 extern "C" bool framecurl_refs_ready();
 extern "C" void framecurl_live(bool);
 extern "C" void framecurl_hands(unsigned);
+extern "C" void framecurl_skeleton_devices(uint64_t);
 extern "C" int framecurl_model_role(const char*);
 extern "C" void framecurl_register(unsigned,unsigned long long,const char*);
 #endif
@@ -617,6 +620,29 @@ class Provider final:public vr::IServerTrackedDeviceProvider {
         }
     }
 #endif
+#if defined(FRAME_CURL) && defined(FRAME_COMPAT_OBSERVATION_UI)
+    // Diagnostic only. Resolve the module owning each current SDK callback
+    // in this provider's own process. Never follow a chain or alter a slot.
+    void publishInputOwners(){
+        SelfMemoryReader reader;
+        uintptr_t table=0;
+        std::array<uintptr_t,7> entries{};
+        if(!structuralInput||!reader.read(reinterpret_cast<uintptr_t>(structuralInput),&table,sizeof(table))||
+           !table||!reader.read(table,entries.data(),sizeof(entries)))return;
+        std::string result=std::to_string(getpid())+"\n";
+        for(auto i:{1,3,6}){
+            Dl_info info{};
+            if(!dladdr(reinterpret_cast<void*>(entries[i]),&info)||!info.dli_fname)continue;
+            std::string name=info.dli_fname;
+            name.erase(0,name.find_last_of('/')+1);
+            if(name=="vrserver"||name=="driver_frame_finger_correction.so"||
+               name=="driver_frame_finger_standalone.so"||name.size()>64||
+               name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")!=std::string::npos)continue;
+            result+=(i==1?"button ":i==3?"scalar ":"skeleton ")+name+"\n";
+        }
+        writeBetaStatus(result,"settings-ui/input-owners.txt");
+    }
+#endif
     void structuralTick(std::chrono::steady_clock::time_point now){
         if(now<structuralNext)return;
         structuralNext=now+std::chrono::seconds(1);
@@ -777,7 +803,9 @@ public:
         if(!context||active)return vr::VRInitError_Driver_Failed;
         active=true;
 #ifdef FRAME_CURL
+        framecurl_spread_mode(finger_smoothing::loadMode(statePath("settings-ui/spread-mode.txt")));
         framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
+        framecurl_spread_deadzone(finger_smoothing::load(statePath("settings-ui/spread-deadzone.txt"),0)==1);
         framecurl_spread(finger_smoothing::load(statePath("settings-ui/spread.txt"),finger_smoothing::initialSpread));
         framecurl_init(context);
 #endif
@@ -899,7 +927,7 @@ public:
     }
     void Cleanup()override{
 #ifdef FRAME_CURL
-        framecurl_live(false);framecurl_cleanup();
+        framecurl_skeleton_devices(0);framecurl_live(false);framecurl_cleanup();
 #endif
 #ifdef FRAME_SCALAR_CONTINUOUS_SHADOW
         continuousShadow.stop();continuousEligible=false;uiFresh=false;
@@ -915,7 +943,36 @@ public:
     const char* const* GetInterfaceVersions()override{return vr::k_InterfaceVersions;}
     void RunFrame()override{
 #ifdef FRAME_CURL
+#if defined(FRAME_COMPAT_OBSERVATION_UI)
+        // The public skeleton stream is independent of the private scalar
+        // census. Only renew it for connected devices with a live dashboard
+        // application. Rust additionally verifies Frame identity and hand.
+        static auto nextDevices=std::chrono::steady_clock::time_point{};
+        const auto nowDevices=std::chrono::steady_clock::now();
+        if(nowDevices>=nextDevices){
+            nextDevices=nowDevices+std::chrono::milliseconds(250);
+            uint64_t connected=0;
+            try{
+                frame_supervision::UiHeartbeat heartbeat{};
+                if(host&&frame_supervision::parseHeartbeat(readBetaFile("ui-heartbeat.txt",160),
+                        frame_off_probe::observationMs(),heartbeat,1500)){
+                    vr::TrackedDevicePose_t poses[64]{};
+                    host->GetRawTrackedDevicePoses(0,poses,64);
+                    for(unsigned id=1;id<64;id++)if(poses[id].bDeviceIsConnected)connected|=uint64_t{1}<<id;
+                }
+            }catch(...){connected=0;}
+            framecurl_skeleton_devices(connected);
+        }
+#endif
         framecurl_frame();
+#if defined(FRAME_COMPAT_STRUCTURAL_AUDIT) && defined(FRAME_COMPAT_OBSERVATION_UI)
+        static auto ownersAt=std::chrono::steady_clock::time_point{};
+        const auto tick=std::chrono::steady_clock::now();
+        if(tick>=ownersAt){
+            ownersAt=tick+std::chrono::seconds(2);
+            try{publishInputOwners();}catch(...){ /* diagnostic only */ }
+        }
+#endif
         // Keep native scalar and skeletal input until all reference poses are valid.
         // framecurl_frame continues polling the cache even with no controllers.
         if(!framecurl_refs_ready())return;
@@ -933,6 +990,12 @@ public:
             if(disk)nextSettingRead=at+500000;
             if(encoded>=1&&encoded<=101)framecurl_smoothing(encoded-1);
             else if(disk)framecurl_smoothing(finger_smoothing::load(statePath("settings-ui/smoothing.txt")));
+            const auto selection=bus.requested(at)?bus.spreadMode():0;
+            if(selection>=1&&selection<=3)framecurl_spread_mode(selection-1);
+            else if(disk)framecurl_spread_mode(finger_smoothing::loadMode(statePath("settings-ui/spread-mode.txt")));
+            const auto dz=bus.requested(at)?bus.spreadDeadzone():0;
+            if(dz==1||dz==2)framecurl_spread_deadzone(dz==2);
+            else if(disk)framecurl_spread_deadzone(finger_smoothing::load(statePath("settings-ui/spread-deadzone.txt"),0)==1);
             if(fan>=1&&fan<=101)framecurl_spread(fan-1);
             else if(disk)framecurl_spread(finger_smoothing::load(statePath("settings-ui/spread.txt"),finger_smoothing::initialSpread));
             if(bus.requested(at)){

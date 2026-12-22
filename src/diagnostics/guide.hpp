@@ -34,22 +34,23 @@ inline void action(cairo_t* cr,std::vector<Button>& buttons,int id,double x,doub
 inline void smoothingSlider(cairo_t* cr,bool zh,int percent,bool drag,bool spread=false){
  using namespace finger_smoothing;
  const double y=spread?spreadY:finger_smoothing::y;
- const double x=left+(right-left)*percent/100.;
+ const double end=spread?spreadRight:right;
+ const double x=left+(end-left)*percent/100.;
  box(cr,26,y-32,1148,64,14,.09,.145,.19);
  fit(cr,46,y+8,152,24,spread?(zh?cj("手指开合","指の開き"):"Finger spread"):(zh?cj("手指平滑","指の平滑化"):"Smoothing"));
  fit(cr,194,y+9,92,27,std::to_string(percent)+"%",.38,.94,.78,true);
  fit(cr,275,y+7,48,18,"0",.70,.81,.90,true);
- box(cr,left,y-5,right-left,10,5,.19,.28,.36);
+ box(cr,left,y-5,end-left,10,5,.19,.28,.36);
  if(percent>0)box(cr,left,y-5,x-left,10,std::min(5.,(x-left)/2),.35,.90,.75);
  for(int i=0;i<=4;i++){
-  cairo_arc(cr,left+(right-left)*i/4.,y,2.4,0,6.283185);
+  cairo_arc(cr,left+(end-left)*i/4.,y,2.4,0,6.283185);
   cairo_set_source_rgba(cr,.88,.97,1.,.75);cairo_fill(cr);
  }
  cairo_arc(cr,x,y,drag?18:15,0,6.283185);cairo_set_source_rgb(cr,.38,.94,.78);cairo_fill(cr);
  cairo_arc(cr,x,y,6,0,6.283185);cairo_set_source_rgb(cr,.06,.19,.20);cairo_fill(cr);
- fit(cr,931,y+7,55,18,"100",.70,.81,.90,true);
- fit(cr,994,y-2,163,17,spread?(zh?cj("肩键张开","肩ボタンで開く"):"Bumper opens"):(zh?cj("全指防抖 · 0% 关","全指補正 · 0% オフ"):"All fingers · 0% off"),.80,.88,.94,true);
- fit(cr,994,y+20,163,16,spread?(zh?cj("扳机收拢 · 0% 关","トリガーで閉じる"):"Trigger closes · 0% off"):(zh?cj("越平滑，延迟越高","強いほど遅延増"):"Smoother = more lag"),.65,.77,.88,true);
+ fit(cr,end+21,y+7,55,18,"100",.70,.81,.90,true);
+ if(!spread)fit(cr,994,y-2,163,17,(zh?cj("全指防抖 · 0% 关","全指補正 · 0% オフ"):"All fingers · 0% off"),.80,.88,.94,true);
+ if(!spread)fit(cr,994,y+20,163,16,(zh?cj("越平滑，延迟越高","強いほど遅延増"):"Smoother = more lag"),.65,.77,.88,true);
 }
 inline void banner(cairo_t* cr,const std::string& label,bool warn,double y){
  box(cr,26,y,1148,66,12,warn?.26:.06,warn?.19:.24,warn?.12:.23);
@@ -63,7 +64,7 @@ inline void modal(cairo_t* cr,std::vector<Button>& buttons,const Progress& p,boo
  fit(cr,168,333,864,31,stage,.43,.91,.78,true);
  fit(cr,168,454,864,p.saving?51:96,p.saving?(zh?cj("请稍候","お待ちください"):"Please wait"):remaining(p),.97,.99,1.,true);
  fit(cr,168,530,864,34,fingers,.93,.97,.99,true);
- fit(cr,155,582,890,24,split==0?(zh?cj("无名指稍靠上，轻贴握把。小指离开握把。","薬指を少し上に当て、小指を離します。"):"Touch higher with ring. Keep pinky clear."):split==1?(zh?cj("小指稍靠下，轻贴握把。无名指离开握把。","小指を少し下に当て、薬指を離します。"):"Touch lower with pinky. Keep ring clear."):grip?(zh?cj("目标手指轻贴对应感应区，无需用力按压。","対象の指でセンサーに軽く触れます。強く握る必要はありません。"):"Touch the indicated sensors gently. No need to squeeze."):(zh?cj("松开扳机，伸直目标手指，拇指离开触摸区。","トリガーを離し、対象の指を伸ばし、親指を浮かせます。"):"Release the trigger, straighten the fingers and lift thumbs clear."),.7,.80,.89,true);
+ fit(cr,155,582,890,split>=0?31:24,split==0?(zh?cj("无名指稍靠上，轻贴握把。小指离开握把。","薬指を少し上に当て、小指を離します。"):"Touch higher with ring. Keep pinky clear."):split==1?(zh?cj("小指稍靠下，轻贴握把。无名指离开握把。","小指を少し下に当て、薬指を離します。"):"Touch lower with pinky. Keep ring clear."):grip?(zh?cj("目标手指轻贴对应感应区，无需用力按压。","対象の指でセンサーに軽く触れます。強く握る必要はありません。"):"Touch the indicated sensors gently. No need to squeeze."):(zh?cj("松开扳机，伸直目标手指，拇指离开触摸区。","トリガーを離し、対象の指を伸ばし、親指を浮かせます。"):"Release the trigger, straighten the fingers and lift thumbs clear."),.7,.80,.89,true);
  box(cr,190,625,820,18,9,.18,.25,.32);
  if(p.fraction>.002)box(cr,190,625,820*p.fraction,18,std::min(9.,410*p.fraction),.33,.89,.74);
  if(cancel>=0)action(cr,buttons,cancel,425,698,350,66,zh?cj("取消本次校准","今回の測定をキャンセル"):"Cancel calibration");

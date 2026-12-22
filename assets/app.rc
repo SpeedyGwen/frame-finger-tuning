@@ -1,7 +1,7 @@
 1 ICON "assets/app-icon.ico"
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 FILEOS 0x00040004L
 FILETYPE 0x1L
 BEGIN
@@ -10,9 +10,9 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Frame Finger Tuning\0"
-            VALUE "FileVersion", "1.0.0\0"
+            VALUE "FileVersion", "1.1.0\0"
             VALUE "ProductName", "Frame Finger Tuning\0"
-            VALUE "ProductVersion", "1.0.0\0"
+            VALUE "ProductVersion", "1.1.0\0"
             VALUE "OriginalFilename", "FrameFingerTuning.exe\0"
         END
     END

@@ -16,6 +16,14 @@ int main(){
     assert(savedOn.next("verified",true)==Command::None);
     assert(savedOn.next("structurally_compatible",true)==Command::Observe);
     assert(savedOn.next("verified",true)==Command::Activate);
+    frame_compat_ui::Flow delayed;
+    for(auto state:{"structurally_compatible","verified"}){
+        auto command=state[0]=='s'?Command::Observe:Command::Activate;
+        assert(delayed.next(state,true)==command);
+        for(int i=0;i<3;i++)assert(delayed.next(state,true)==Command::None);
+        assert(delayed.next(state,true)==command);
+    }
+    for(int i=0;i<10;i++)assert(delayed.next("rejected",true)==Command::None);
     frame_compat_ui::Flow stale;
     assert(stale.next("verified",true)==Command::None);
     frame_compat_ui::Flow off;

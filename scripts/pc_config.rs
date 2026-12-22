@@ -11,6 +11,10 @@ use windows_sys::Win32::{
 
 #[cfg(windows)]
 pub fn running() -> io::Result<bool> {
+    server_pid().map(|pid|pid.is_some())
+}
+#[cfg(windows)]
+pub fn server_pid() -> io::Result<Option<u32>> {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
@@ -25,7 +29,7 @@ pub fn running() -> io::Result<bool> {
             if ok == 0 {
                 let err = io::Error::last_os_error();
                 break if err.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
-                    Ok(false)
+                    Ok(None)
                 } else {
                     Err(err)
                 };
@@ -38,7 +42,7 @@ pub fn running() -> io::Result<bool> {
             if String::from_utf16_lossy(&entry.szExeFile[..end])
                 .eq_ignore_ascii_case("vrserver.exe")
             {
-                break Ok(true);
+                break Ok(Some(entry.th32ProcessID));
             }
             ok = Process32NextW(snapshot, &mut entry);
         };
@@ -49,26 +53,39 @@ pub fn running() -> io::Result<bool> {
 
 #[cfg(unix)]
 pub fn running() -> io::Result<bool> {
+    server_pid().map(|pid| pid.is_some())
+}
+#[cfg(unix)]
+pub fn server_pid() -> io::Result<Option<u32>> {
     use std::os::unix::ffi::OsStrExt;
     // SteamVR's server process is named `vrserver` (no extension) on
     // Linux. Scan /proc, mirroring the Windows ToolHelp enumeration.
     let entries = fs::read_dir("/proc")?;
     for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
         let Ok(comm) = fs::read_to_string(entry.path().join("comm")) else {
             continue;
         };
         if comm.trim() == "vrserver" {
-            return Ok(true);
+            return Ok(Some(pid));
         }
         // vrserver may be renamed/symlinked; fall back to argv[0] basename.
         if let Ok(argv) = fs::read(entry.path().join("cmdline")) {
             let first = argv.split(|&b| b == 0).next().unwrap_or(&[]);
-            if Path::new(std::ffi::OsStr::from_bytes(first)).file_name().is_some_and(|n| n == "vrserver") {
-                return Ok(true);
+            if Path::new(std::ffi::OsStr::from_bytes(first))
+                .file_name()
+                .is_some_and(|n| n == "vrserver")
+            {
+                return Ok(Some(pid));
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 fn invalid() -> io::Error {
     io::Error::other("SteamVR 配置异常，原文件已保留。")

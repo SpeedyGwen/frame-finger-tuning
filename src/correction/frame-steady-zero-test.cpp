@@ -5,11 +5,8 @@
 using namespace frame_beta;
 using namespace frame_scalar;
 static uint64_t frames[3]{};
-static bool native=false;
-static int nativeValue=-1,indexValue=-1;
+static int indexValue=-1;
 extern "C" int framecurl_index_input(unsigned){return indexValue;}
-extern "C" bool framecurl_native4(){return native;}
-extern "C" int framecurl_native_value(unsigned,unsigned){return nativeValue;}
 extern "C" uint64_t framecurl_observations(unsigned id){return frames[id];}
 extern "C" void framecurl_compensation(bool){}
 static float low[3][5]{};
@@ -54,14 +51,14 @@ int main(){
  sample(7,.12f,7800);assert(trial(7900,128,3)==128);
  assert(trial(9600,0,3)==0); // thumbs-only retry
  for(auto& v:bank.baselines())assert(v);
- native=true;nativeValue=210;
+ indexValue=210;
  assert(trial(11300,1,1)==1);
  assert(std::abs(bank.baselines()[0]->value-.21)<.001);
  assert(std::abs(low[1][1]-.23)<.001); // learned floor is higher, never add 20%
- nativeValue=-1;
+ indexValue=920;
  assert(trial(13000,1,1)==0);
  assert(std::abs(bank.baselines()[0]->value-.21)<.001);
- native=false;indexValue=120;
+ indexValue=120;
  assert(trial(14700,1,1)==1);
  assert(std::abs(bank.baselines()[0]->value-.12)<.001);
  indexValue=920;
