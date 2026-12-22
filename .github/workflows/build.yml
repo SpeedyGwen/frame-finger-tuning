@@ -1,0 +1,166 @@
+name: Public build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-build-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: never
+  OPENVR_REV: 89a78f2224fae83a99334ee87609be92daed17f1
+
+jobs:
+  headset:
+    name: Steam Frame · Linux ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    outputs:
+      sha: ${{ steps.package.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ binutils pkg-config libcairo2-dev libegl-dev libgl-dev python3 openssl
+          rustup toolchain install 1.98.1 --profile minimal
+          echo "RUSTUP_TOOLCHAIN=1.98.1" >> "$GITHUB_ENV"
+      - name: Fetch the two pinned Valve OpenVR SDK files
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/openvr"
+          mkdir -p "$sdk/headers" "$sdk/bin/linuxarm64"
+          fetch() {
+            curl --fail --silent --show-error --retry 3 --max-time 90 \
+              "https://raw.githubusercontent.com/ValveSoftware/openvr/$OPENVR_REV/$1" -o "$sdk/$1"
+            test "$(git hash-object --no-filters "$sdk/$1")" = "$2"
+          }
+          fetch headers/openvr.h b0b69738c4944d317de4bae622dcbbfa3d8d68c0
+          fetch bin/linuxarm64/libopenvr_api.so bae17560c1149985627d3abe1f53e78671cd8def
+          echo "STEAMVR_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "OPENVR_HEADERS=$sdk/headers" >> "$GITHUB_ENV"
+      - name: Build and test headset package
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          g++ --version
+          python3 --version
+          sh scripts/build-headset.sh
+          mkdir -p dist
+          cp build/community-arm64/run.*/FrameFingerTuning-ARM64.tar.gz dist/
+          python3 -B scripts/run-tests.py --bootstrap-archive dist/FrameFingerTuning-ARM64.tar.gz
+          echo "sha=$(sha256sum dist/FrameFingerTuning-ARM64.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: headset-arm64
+          path: dist/FrameFingerTuning-ARM64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    name: Windows x64 · single-file installer
+    needs: headset
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: headset-arm64
+          path: build/input
+      - name: Verify ARM64 transfer and fetch locked dependencies
+        shell: pwsh
+        env:
+          HEADSET_SHA: ${{ needs.headset.outputs.sha }}
+        run: |
+          if ((Get-FileHash build/input/FrameFingerTuning-ARM64.tar.gz).Hash -ne $env:HEADSET_SHA) { throw 'Headset archive mismatch' }
+          rustup toolchain install 1.100.0 --profile minimal
+          if ($LASTEXITCODE) { throw 'Rust toolchain unavailable' }
+          rustc --version
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+      - name: Compile, test and verify embedded archive
+        shell: pwsh
+        run: ./scripts/build-windows.ps1 -HeadsetPackage build/input/FrameFingerTuning-ARM64.tar.gz
+      - name: Prepare installer and SHA-256 checksums
+        shell: pwsh
+        run: |
+          $app = Get-Item build/windows/FrameFingerTuning.exe
+          $version = $app.VersionInfo.ProductVersion
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid product version' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v\d+\.\d+\.\d+$' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag/version mismatch' }
+          $name = "FrameFingerTuning-$version"
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item $app.FullName "dist/$name.exe"
+          $digest = (Get-FileHash "dist/$name.exe").Hash.ToLowerInvariant()
+          "$digest  $name.exe" | Set-Content "dist/$name-SHA256SUMS.txt" -Encoding ascii
+          "### $name.exe" >> $env:GITHUB_STEP_SUMMARY
+          "Commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "SHA-256: $digest" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FrameFingerTuning-Windows-x64
+          path: dist/
+          if-no-files-found: error
+
+  provenance:
+    name: Attest and verify build provenance
+    needs: windows
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: FrameFingerTuning-Windows-x64
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: headset-arm64
+          path: dist
+      - name: Check installer digest
+        working-directory: dist
+        run: sha256sum --check --strict FrameFingerTuning-*-SHA256SUMS.txt
+      - name: Record provenance for the installer and headset archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.exe
+            dist/*.tar.gz
+          create-storage-record: false
+      - name: Verify GitHub attestations against this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in dist/*.exe dist/*.tar.gz; do
+            for attempt in 1 2 3; do
+              if gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners; then
+                break
+              fi
+              if [ "$attempt" = 3 ]; then exit 1; fi
+              sleep 5
+            done
+          done
