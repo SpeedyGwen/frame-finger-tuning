@@ -38,6 +38,12 @@ pub enum Event {
     Step(&'static str),
     Version(String, bool),
     Detail(String),
+    Owner(String),
+    Candidate(String),
+    Restart {
+        streaming: bool,
+        decision: Sender<bool>,
+    },
     Done(Result<&'static str>),
 }
 fn step(tx: &Sender<Event>, stage: &'static str) {
@@ -64,6 +70,20 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         "ref-age" => "Last background attempt",
         "ref-asset" => "SteamVR hand_right_poses.glb fallback",
         "smoothing" => "Smoothing + stabilization",
+        "auto-left" => "Left",
+        "auto-right" => "Right",
+        "caps-left" => "Left",
+        "caps-right" => "Right",
+        "caps-stale" => "No recent headset driver heartbeat",
+        "caps-state" => "Input",
+        "route-waiting" => "Waiting for complete controller inputs",
+        "route-ready" => "Waiting for panel request",
+        "route-observing" => "Waiting for scalar samples",
+        "route-verified" => "Waiting for activation",
+        "route-active" => "Controller input active",
+        "route-rejected" => "Controller input route rejected",
+        "route-restore" => "Restart headset SteamVR to restore input",
+        "route-stopped" => "Controller input stopped",
         "input-native" => "Four-finger input: Valve skeleton",
         "input-caps" => "Four-finger input: capacitive",
         "ref-init" => "VR_InitInternal",
@@ -183,6 +203,53 @@ fn diagnostic(line: &[u8]) -> Option<String> {
         )
     {
         return None;
+    }
+    if matches!(key, "auto-left" | "auto-right") {
+        if !(0..=15).contains(&code) {
+            return None;
+        }
+        let names = ["index", "middle", "ring", "pinky"];
+        let fallback = names
+            .into_iter()
+            .enumerate()
+            .filter(|(j, _)| code & (1 << j) != 0)
+            .map(|(_, n)| n)
+            .collect::<Vec<_>>()
+            .join(",");
+        return Some(format!("Frame · {task} native fallback=[{fallback}]"));
+    }
+    if matches!(key, "caps-left" | "caps-right") {
+        if code < 0 || ms & !(code as u32) != 0 {
+            return None;
+        }
+        let names = [
+            "trigger", "grip", "ring", "pinky", "bumper", "rest", "stick", "steam",
+        ];
+        let list = |mask: u32| {
+            names
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, name)| *name)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        return Some(format!(
+            "Frame · {task} sampled=[{}] waiting=[{}] unregistered=[{}]",
+            list(ms),
+            list(code as u32 & !ms),
+            list(!(code as u32))
+        ));
+    }
+    if key == "caps-state" {
+        return (0..=7).contains(&code).then(|| {
+            format!(
+                "Frame · skeleton_link={} live={} references={}",
+                code & 1,
+                code >> 1 & 1,
+                code >> 2 & 1
+            )
+        });
     }
     if key == "smoothing" {
         return (0..=100)
@@ -474,6 +541,9 @@ impl Connection {
         };
         let data = self.request(cmd, body).await?;
         let info: serde_json::Value = serde_json::from_slice(&data).map_err(|_| REMOTE)?;
+        if let Some(drivers) = info.get("drivers") {
+            driver_info::report("Frame", drivers, &self.tx);
+        }
         if let Some(code) = info["error"].as_str() {
             return Err(problem(code));
         }
@@ -640,7 +710,32 @@ pub fn run(action: &str, login: Login, tx: &Sender<Event>) -> Result<&'static st
         .map_err(|_| CONNECT)?;
     runtime.block_on(work(action, login, tx))
 }
+const CANCELLED: &str = "已取消，设备设置未变更。";
+fn confirm_install(
+    installing: bool,
+    current: bool,
+    streaming: bool,
+    tx: &Sender<Event>,
+) -> Result<bool> {
+    if !installing || current {
+        return Ok(false);
+    }
+    let (decision, answer) = std::sync::mpsc::channel();
+    tx.send(Event::Restart {
+        streaming,
+        decision,
+    })
+    .map_err(|_| CANCELLED)?;
+    if answer.recv() != Ok(true) {
+        return Err(CANCELLED);
+    }
+    // A new stream starting after an offline confirmation is not covered.
+    Ok(streaming)
+}
 async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'static str> {
+    if matches!(action, "query" | "install") {
+        driver_info::pc(tx);
+    }
     let ip = login.ip;
     let name = credentials::target(USER, ip);
     let saved = credentials::load(&name).map_err(|_| VAULT)?;
@@ -672,6 +767,8 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
     } else {
         PENDING
     };
+    let skip_head = installing && before["current"] == true;
+    let mut approved = confirm_install(installing, skip_head, before["stream"] == true, tx)?;
     if typed && login.save && action != "uninstall" {
         credentials::save(&name, USER, &connection.fingerprint, &login.pw).map_err(|_| VAULT)?;
         step(tx, "凭据已保存到当前 Windows 账户。")
@@ -695,7 +792,6 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
         });
     }
     let both = matches!(action, "install" | "disable" | "enable" | "uninstall");
-    let skip_head = installing && before["current"] == true;
     if skip_head && !both {
         return Ok(if waiting {
             pending_message
@@ -742,8 +838,7 @@ async fn work(action: &str, mut login: Login, tx: &Sender<Event>) -> Result<&'st
         "frame_remove" => "uninstall",
         a => a,
     };
-    let mut approved = false;
-    if before["stream"] == true && !matches!(action, "uninstall" | "frame_remove") {
+    if !approved && before["stream"] == true && !matches!(action, "uninstall" | "frame_remove") {
         approved = confirm(tr(
             "当前正在串流。继续可能中断手骨同步或重启头显 SteamVR，是否继续？",
         ));
@@ -881,6 +976,40 @@ pub fn installed_message(live: bool) -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    fn restart_is_opt_in_only_for_a_real_headset_install() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert_eq!(confirm_install(false, false, true, &tx), Ok(false));
+        assert_eq!(confirm_install(true, true, true, &tx), Ok(false));
+        assert!(rx.try_recv().is_err());
+        for active in [false, true] {
+            for reply in [None, Some(false), Some(true)] {
+                let worker = tx.clone();
+                let join =
+                    std::thread::spawn(move || confirm_install(true, false, active, &worker));
+                let Event::Restart {
+                    streaming,
+                    decision,
+                } = rx.recv().unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(active, streaming);
+                if let Some(v) = reply {
+                    decision.send(v).unwrap();
+                }
+                drop(decision);
+                assert_eq!(
+                    join.join().unwrap(),
+                    if reply == Some(true) {
+                        Ok(active)
+                    } else {
+                        Err(CANCELLED)
+                    }
+                );
+            }
+        }
+    }
+    #[test]
     fn logs_ignore_untrusted_output_and_handle_split_lines() {
         let mut log = TraceReader::default();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -936,6 +1065,10 @@ mod tests {
     }
     #[test]
     fn reference_debug_preserves_only_expected_fields() {
+        assert!(diagnostic(b"FFT1 caps-left 7 5 ok")
+            .unwrap()
+            .contains("sampled=[trigger,ring] waiting=[grip]"));
+        assert!(diagnostic(b"FFT1 caps-left 0 3 ok").is_none());
         assert!(diagnostic(b"FFT1 ref-age 12412 0 ok")
             .unwrap()
             .contains("12412 s ago"));

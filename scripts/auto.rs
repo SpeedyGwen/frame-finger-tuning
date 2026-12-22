@@ -48,6 +48,66 @@ fn active(root: &Path) -> Option<u16> {
         .parse()
         .ok()
 }
+// FC01 arrives over a byte stream. Partial reads and 50 ms timeouts
+// do not submit poses, change hand masks or refresh the pose hold timer.
+const POLL: Duration = Duration::from_millis(50);
+const FRAME_LIMIT: Duration = Duration::from_secs(3);
+struct FrameReader {
+    data: interpolate::Packet,
+    used: usize,
+    since: Instant,
+}
+impl FrameReader {
+    fn new(now: Instant) -> Self {
+        Self {
+            data: [0; 1992],
+            used: 0,
+            since: now,
+        }
+    }
+    fn step(
+        &mut self,
+        reader: &mut impl Read,
+        now: Instant,
+    ) -> io::Result<Option<interpolate::Packet>> {
+        if now.saturating_duration_since(self.since) >= FRAME_LIMIT {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match reader.read(&mut self.data[self.used..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => self.used += n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                return Ok(None)
+            }
+            Err(e) => return Err(e),
+        }
+        if self.used >= 6
+            && (&self.data[..4] != b"FC01"
+                || self.data[4] > 14
+                || self.data[4] & 3 == 3
+                || self.data[5] > 3
+                || self.data[4] == 0 && self.data[5] != 0)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid skeleton frame",
+            ));
+        }
+        if self.used != self.data.len() {
+            return Ok(None);
+        }
+        self.used = 0;
+        self.since = now;
+        Ok(Some(self.data))
+    }
+}
 fn link(
     root: &Path,
     port: u16,
@@ -69,6 +129,7 @@ fn link(
     if &magic != b"FrameCurl-1\n" {
         return Err(bad());
     }
+    tls.sock.set_read_timeout(Some(POLL))?;
     let dst = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     dst.connect((Ipv4Addr::LOCALHOST, port))?;
     thread::scope(|scope| {
@@ -76,21 +137,22 @@ fn link(
         let sender = scope.spawn(move || interpolate::pump(rx, dst, root));
         let mut last = Instant::now();
         let mut state = 255;
-        let mut buf = [0; 1992];
-        while tls.read_exact(&mut buf).is_ok() {
-            if &buf[..4] != b"FC01" || buf[4] > 14 || buf[5] > 3 {
-                return Err(bad());
-            }
+        let mut reader = FrameReader::new(last);
+        loop {
             if last.elapsed() >= Duration::from_millis(300) {
                 if active(root) != Some(port) {
                     break;
                 }
                 last = Instant::now();
             }
-            if matches!(
-                tx.try_send((Instant::now(), buf)),
-                Err(std::sync::mpsc::TrySendError::Disconnected(_))
-            ) {
+            let buf = match reader.step(&mut tls, Instant::now()) {
+                Ok(Some(buf)) => buf,
+                Ok(None) => continue,
+                Err(_) => break,
+            };
+            // Preserve the newest complete frame (including explicit clears)
+            // on a burst. The pump drains queued frames every 10 ms.
+            if tx.send((Instant::now(), buf)).is_err() {
                 break;
             }
             let now = (buf[4] << 2) | buf[5];
@@ -139,6 +201,13 @@ fn endpoints(v: &serde_json::Value, resolve: bool) -> io::Result<Vec<SocketAddr>
     }
     Ok(nodes)
 }
+// One authenticated source at a time. After a broken stream, try a
+// different address for the paired headset before retrying the last one.
+fn next_routes(nodes: &mut [SocketAddr], previous: Option<SocketAddr>) {
+    if let Some(last) = previous {
+        nodes.sort_by_key(|v| *v == last);
+    }
+}
 fn run(root: &Path) -> io::Result<()> {
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -170,7 +239,7 @@ fn run(root: &Path) -> io::Result<()> {
     let mut tries = 0usize;
     let mut missing = Instant::now();
     let mut had_driver = false;
-    let mut preferred = None;
+    let mut disconnected = None;
     while root.join("auto.enabled").exists() {
         let Some(port) = active(root) else {
             status(root, "waiting-for-driver");
@@ -181,18 +250,13 @@ fn run(root: &Path) -> io::Result<()> {
             continue;
         };
         had_driver = true;
-        let mut candidates = endpoints(&v, tries % 5 == 4)?;
-        if let Some(a) = preferred {
-            if candidates.first() != Some(&a) {
-                candidates.retain(|addr| *addr != a);
-                candidates.insert(0, a)
-            }
-        }
+        let mut candidates = endpoints(&v, disconnected.is_some() || tries % 5 == 4)?;
+        next_routes(&mut candidates, disconnected.take());
         status(root, "waiting-for-steam-link");
         for addr in candidates {
             let result = link(root, port, addr, cfg.clone(), &hello);
             if result.is_ok() {
-                preferred = Some(addr);
+                disconnected = Some(addr);
                 tries = 0;
                 break;
             }
@@ -206,7 +270,11 @@ fn run(root: &Path) -> io::Result<()> {
         }
         missing = Instant::now();
         tries += 1;
-        thread::sleep(Duration::from_millis(900));
+        thread::sleep(Duration::from_millis(if disconnected.is_some() {
+            150
+        } else {
+            900
+        }));
     }
     status(root, "stopped");
     Ok(())
@@ -221,6 +289,74 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fragmented_frames_keep_boundaries_and_pause_without_refresh() {
+        let start = Instant::now();
+        let mut q = FrameReader::new(start);
+        let mut data = [0u8; 1992];
+        data[..6].copy_from_slice(b"FC01\x0d\x03");
+        data[1991] = 123;
+        let mut stream = io::Cursor::new([&data[14..], &data[..]].concat());
+        assert_eq!(q.step(&mut &data[..1], start).unwrap(), None);
+        assert_eq!(q.step(&mut &data[1..14], start).unwrap(), None);
+        struct Gap(io::ErrorKind);
+        impl Read for Gap {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(self.0.into())
+            }
+        }
+        for kind in [
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::Interrupted,
+        ] {
+            assert!(q.step(&mut Gap(kind), start + POLL).unwrap().is_none());
+        }
+        assert_eq!(q.step(&mut stream, start + POLL * 2).unwrap(), Some(data));
+        assert_eq!(q.step(&mut stream, start + POLL * 2).unwrap(), Some(data));
+        assert_eq!(
+            q.step(&mut stream, start + POLL * 2).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+    #[test]
+    fn timeout_and_invalid_frames_are_never_submitted() {
+        let start = Instant::now();
+        let mut r = FrameReader::new(start);
+        assert!(r.step(&mut &b"FC01"[..], start).unwrap().is_none());
+        assert_eq!(
+            r.step(&mut &b"ab"[..], start + FRAME_LIMIT)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        for invalid in [
+            *b"junkAA",
+            *b"FC01\x03\x01",
+            *b"FC01\x00\x01",
+            *b"FC01\x0d\x04",
+        ] {
+            assert_eq!(
+                FrameReader::new(start)
+                    .step(&mut &invalid[..], start)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+    #[test]
+    fn switch_path_after_disconnect() {
+        let a = SocketAddr::from(([10, 1, 1, 2], 44001));
+        let b = SocketAddr::from(([192, 168, 1, 2], 44001));
+        let mut both = [a, b];
+        next_routes(&mut both, Some(a));
+        assert_eq!(both, [b, a]);
+        next_routes(&mut both, Some(b));
+        assert_eq!(both, [a, b]);
+        next_routes(&mut both[..1], Some(a));
+        assert_eq!(both[0], a);
+    }
     #[test]
     fn addresses() {
         for (s, p, ok) in [

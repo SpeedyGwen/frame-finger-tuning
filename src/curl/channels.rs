@@ -106,6 +106,11 @@ pub fn status(id: u32) -> String {
         .join(" ")
 }
 static WINDOWS: [[AtomicU64; 5]; 64] = [const { [const { AtomicU64::new(0) }; 5] }; 64];
+static SPREAD_DEADZONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_spread_deadzone(on: bool) {
+    SPREAD_DEADZONE.store(on, Release);
+}
 static COMPENSATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn framecurl_compensation(on: bool) {
@@ -167,9 +172,6 @@ pub extern "C" fn framecurl_index_input(id: u32) -> i32 {
     index_contact(a[0], a[15]).map_or(-1, |x| (x * 1000.).round() as i32)
 }
 pub fn levels(id: usize, mode: u32) -> Levels {
-    from_input(id, mode, None)
-}
-pub fn from_input(id: usize, mode: u32, native: Option<[Option<f32>; 4]>) -> Levels {
     let a = read(id);
     let mode = native::effective(mode);
     let source = (4..=10)
@@ -183,10 +185,7 @@ pub fn from_input(id: usize, mode: u32, native: Option<[Option<f32>; 4]>) -> Lev
         a[2],
         a[3],
     ];
-    let mut input = raw;
-    if let Some(values) = native {
-        input[1..].copy_from_slice(&values);
-    }
+    let input = raw;
     let enabled = COMPENSATE.load(Acquire);
     let ranges = WINDOWS[id]
         .each_ref()
@@ -235,7 +234,15 @@ pub fn from_input(id: usize, mode: u32, native: Option<[Option<f32>; 4]>) -> Lev
         // Never feed calibrated curl, mechanical travel, or native bones
         // back into the ratio. A registered, still untouched pad rests at zero.
         let bumper = a[15].or_else(|| (BANK[id][15].handle.load(Acquire) != 0).then_some(0.));
-        thumb::index_spread(a[0], bumper)
+        // Optionally remove the same resting floor from each electrode
+        // BEFORE taking their ratio. Full touch and trigger travel never enter.
+        let floor = if SPREAD_DEADZONE.load(Acquire) {
+            f32::from_bits((ranges[1] >> 32) as u32)
+        } else {
+            0.
+        };
+        let above = |v: f32| (v - floor).max(0.);
+        thumb::index_spread(a[0].map(above), bumper.map(above))
     } else {
         None
     };
@@ -307,14 +314,14 @@ mod tests {
         framecurl_window(32, 2, 0.24, 0.74);
         framecurl_compensation(true);
         let x = levels(32, 13);
-        let alt = from_input(
-            32,
-            14 | native::NATIVE,
-            Some([Some(0.82), Some(0.4), Some(0.2), None]),
-        );
+        let alt = levels(32, 13 | 16);
         assert_eq!(alt.raw, x.raw);
-        assert_eq!(alt.input[1], Some(0.82));
-        assert!((alt.target[1].unwrap() - 0.8).abs() < 1e-5);
+        let mut auto = alt.target;
+        assert_eq!(native::fill_missing(&mut auto, 13, || [Some(0.9); 4]), 8);
+        assert_eq!(auto[..4], x.target[..4]);
+        assert_eq!(auto[4], Some(0.9));
+        assert_eq!(alt.input[4], None);
+        assert_eq!(alt.raw[4], None);
         assert_eq!(alt.target[4], None);
         assert_eq!(alt.target[0], x.target[0]);
         assert_eq!(alt.zones, x.zones);
@@ -424,8 +431,8 @@ mod tests {
             } else {
                 sign * fan > 0.
             });
-            let native = from_input(32, 29, Some([Some(0.8); 4]));
-            assert_eq!(native.target[1], Some(1.));
+            let native = levels(32, 29);
+            assert_eq!(native.target[1], y.target[1]);
             assert_eq!(native.extra[1], y.extra[1]);
         }
         // Light contact drives spread across the entire default curl deadzone.
@@ -444,7 +451,7 @@ mod tests {
             assert!((y.extra[1].unwrap() - spread).abs() < 1e-6);
         }
         // Identical sensor ratios under changing calibration, physical
-        // pressing, hybrid and native mode must yield identical spread.
+        // pressing, hybrid and legacy mode must yield identical spread.
         for (t, b) in [(0.1, 0.3), (0.3, 0.9)] {
             framecurl_sample(h + 1, t);
             framecurl_sample(h + 12, b);
@@ -453,15 +460,7 @@ mod tests {
                 for press in [0., 0.5, 1.] {
                     framecurl_sample(h + 5, press);
                     for mode in [13, 14, 29] {
-                        let y = from_input(
-                            32,
-                            mode,
-                            if mode == 29 {
-                                Some([Some(press); 4])
-                            } else {
-                                None
-                            },
-                        );
+                        let y = levels(32, mode);
                         assert!((y.extra[1].unwrap() - 0.75).abs() < 1e-6);
                     }
                 }
@@ -578,6 +577,27 @@ mod tests {
                 && partial.extra[0].unwrap() < partial.target[0].unwrap()
         );
         assert_eq!(levels(32, 5).extra[0], None);
+        framecurl_window(id, 1, 0.30, 0.75);
+        framecurl_sample(h + 1, 0.30);
+        framecurl_sample(h + 12, 1.);
+        let uncorrected = levels(32, 13);
+        assert!((uncorrected.extra[1].unwrap() - 1. / 1.30).abs() < 1e-6);
+        framecurl_spread_deadzone(true);
+        let corrected = levels(32, 13);
+        assert_eq!(corrected.extra[1], Some(1.));
+        assert_eq!(corrected.raw, uncorrected.raw);
+        assert_eq!(corrected.target, uncorrected.target);
+        for (t, b, want) in [(0.30, 0.15, 0.5), (0.60, 0.3, 0.), (0.4, 0.6, 0.75)] {
+            framecurl_sample(h + 1, t);
+            framecurl_sample(h + 12, b);
+            for hi in [0.50, 1.] {
+                framecurl_window(id, 1, 0.3, hi);
+                assert!((levels(32, 13).extra[1].unwrap() - want).abs() < 1e-5);
+            }
+        }
+        framecurl_compensation(false);
+        assert!((levels(32, 13).extra[1].unwrap() - 0.6).abs() < 1e-5);
+        framecurl_spread_deadzone(false);
         reset();
         assert_eq!(levels(32, 13).extra, [None; 2]);
         assert_eq!(targets(32, 9), [None; 5]);

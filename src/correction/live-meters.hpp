@@ -68,7 +68,7 @@ inline bool learn(Window& w,std::vector<int> v,bool full){
  w=fresh;return true;
 }
 // Shared local data page. The writer never waits for a dashboard reader.
-struct Page{uint64_t seq,at,visibleUntil,painted,lastAge,draws;int values[74];uint32_t smoothingPlusOne, spreadPlusOne;};
+struct Page{uint64_t seq,at,visibleUntil,painted,lastAge,draws;int values[74];uint32_t smoothingPlusOne, spreadPlusOne, spreadDeadzonePlusOne, spreadModePlusOne;};
 using Samples=std::array<int,74>;
 class Bus{
  Page* p=nullptr;
@@ -99,6 +99,14 @@ public:
   if(p&&percent<=100)__atomic_store_n(&p->spreadPlusOne,percent+1,__ATOMIC_RELEASE);
  }
  unsigned spread()const{return p?__atomic_load_n(&p->spreadPlusOne,__ATOMIC_ACQUIRE):0;}
+ void setSpreadMode(unsigned mode){
+  if(p&&mode<=2)__atomic_store_n(&p->spreadModePlusOne,mode+1,__ATOMIC_RELEASE);
+ }
+ unsigned spreadMode()const{return p?__atomic_load_n(&p->spreadModePlusOne,__ATOMIC_ACQUIRE):0;}
+ void setSpreadDeadzone(bool on){
+  if(p)__atomic_store_n(&p->spreadDeadzonePlusOne,on?2u:1u,__ATOMIC_RELEASE);
+ }
+ unsigned spreadDeadzone()const{return p?__atomic_load_n(&p->spreadDeadzonePlusOne,__ATOMIC_ACQUIRE):0;}
  void visible(bool on){if(p)__atomic_store_n(&p->visibleUntil,on?stamp()+400000:0,__ATOMIC_RELEASE);}
  bool requested(uint64_t t){return p&&__atomic_load_n(&p->visibleUntil,__ATOMIC_ACQUIRE)>t;}
  void publish(const Samples& a,uint64_t t){

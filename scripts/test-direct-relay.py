@@ -22,13 +22,24 @@ class Direct(unittest.TestCase):
         p=f.packet(now,3)
         self.assertEqual((len(p),p[:6],p[8],p[1000]),(1992,b'FC01\r\x03',1,2))
         f.add(hand(now+25_000_000,0),now+25_000_000)
-        self.assertEqual(f.packet(now+46_000_000,3)[5],1)
+        self.assertEqual(f.packet(now+46_000_000,3)[5],3)
         f.add(hand(now,1),now+46_000_000)
-        self.assertEqual(f.packet(now+46_000_000,3)[5],1)
+        self.assertEqual(f.packet(now+49_000_000,3)[5],3)
         f.add(hand(now+50_000_000,1,5),now+50_000_000)
         self.assertEqual(f.packet(now+51_000_000,3)[4:6],bytes([5,2]))
         self.assertEqual(f.packet(now+55_000_000,0)[5],0)
         self.assertEqual(f.packet(now+57_000_000,3)[5],0)
+
+    def test_hold_is_per_hand_and_never_refreshes_from_an_old_sample(self):
+        f=sender.Frames()
+        now=1_000_000_000
+        for i in range(2):f.add(hand(now,i),now)
+        f.add(hand(now+60_000_000,0),now+60_000_000)
+        self.assertEqual(f.packet(now+89_000_000,3)[5],3)
+        f.add(hand(now+5_000_000,1),now+90_000_000)
+        self.assertEqual(f.packet(now+90_000_000,3)[5],1)
+        self.assertEqual(f.packet(now+91_000_000,0)[5],0)
+        self.assertEqual(f.packet(now+92_000_000,3)[5],0)
 
     def test_socket_without_action_focus(self):
         output=[]

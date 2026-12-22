@@ -103,6 +103,58 @@ static PROPS: AtomicUsize = AtomicUsize::new(0);
 static LEFT: AtomicU32 = AtomicU32::new(64);
 static RIGHT: AtomicU32 = AtomicU32::new(64);
 static HANDS: AtomicU32 = AtomicU32::new(0);
+// Keep the public skeleton path independent from scalar observation.
+static SKELETON_DEVICES: AtomicU64 = AtomicU64::new(0);
+static SKELETON_UNTIL: AtomicU64 = AtomicU64::new(0);
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_skeleton_devices(devices: u64) {
+    SKELETON_DEVICES.store(devices, Release);
+    SKELETON_UNTIL.store(if devices == 0 { 0 } else { ms() + 650 }, Release);
+}
+fn route_masks(ids: [u32; 2], mode: u32, scalar: u32, devices: u64) -> (u32, u32) {
+    let mut hands = 0;
+    for (side, id) in ids.into_iter().enumerate() {
+        if (1..64).contains(&id) && devices & (1u64 << id) != 0 {
+            hands |= 1 << side;
+        }
+    }
+    let caps = hands & scalar;
+    (
+        if mode & 7 != 0 {
+            hands
+        } else if mode & 8 != 0 {
+            caps
+        } else {
+            0
+        },
+        caps,
+    )
+}
+fn routes(ids: [u32; 2], mode: u32) -> (u32, u32) {
+    let t = ms();
+    let scalar = if SESSION.load(Acquire) > t {
+        HANDS.load(Acquire)
+    } else {
+        0
+    };
+    let connected = if SKELETON_UNTIL.load(Acquire) > t {
+        SKELETON_DEVICES.load(Acquire)
+    } else {
+        0
+    };
+    route_masks(ids, mode, scalar, connected)
+}
+#[test]
+fn independent_bone_route_requires_identity_and_connection() {
+    let ids = [4, 3];
+    assert_eq!(route_masks(ids, 13, 0, 24), (3, 0));
+    assert_eq!(route_masks(ids, 13, 1, 24), (3, 1));
+    assert_eq!(route_masks(ids, 13, 3, 16), (1, 1));
+    assert_eq!(route_masks(ids, 13, 3, 0), (0, 0));
+    assert_eq!(route_masks([64, 0], 13, 3, u64::MAX), (0, 0));
+    assert_eq!(route_masks(ids, 8, 0, 24), (0, 0));
+    assert_eq!(route_masks(ids, 0, 0, 24), (0, 0));
+}
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn framecurl_hands(mask: u32) {
     let lost = HANDS.swap(mask, AcqRel) & !mask;
@@ -120,6 +172,11 @@ pub extern "C" fn framecurl_hands(mask: u32) {
         }
     }
 }
+static SPREAD_MODE: AtomicU32 = AtomicU32::new(0);
+#[cfg_attr(not(test), no_mangle)]
+pub extern "C" fn framecurl_spread_mode(mode: u32) {
+    SPREAD_MODE.store(if mode <= 2 { mode } else { 0 }, Release);
+}
 static SPREAD: AtomicU32 = AtomicU32::new(50);
 #[cfg_attr(not(test), no_mangle)]
 pub extern "C" fn framecurl_spread(percent: u32) {
@@ -134,7 +191,7 @@ pub extern "C" fn framecurl_smoothing(percent: u32) {
         SMOOTHING.store(percent, Release);
     }
 }
-static NATIVE_INPUT: [[AtomicU32; 4]; 2] = [const { [const { AtomicU32::new(u32::MAX) }; 4] }; 2];
+static FALLBACK: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 static METER_JOINTS: [[AtomicU32; 2]; 2] = [const { [const { AtomicU32::new(u32::MAX) }; 2] }; 2];
 fn joints(side: usize) -> [i32; 2] {
     let stamp = METER_TIME[side].load(Acquire);
@@ -155,37 +212,6 @@ fn joints(side: usize) -> [i32; 2] {
 }
 static METER_PAD: [AtomicU64; 2] = [const { AtomicU64::new(u64::MAX) }; 2];
 static METER_MODE: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
-fn native_read(side: usize) -> [Option<f32>; 4] {
-    let time = METER_TIME[side].load(Acquire);
-    if time == 0
-        || ms().saturating_sub(time) >= 120
-        || METER_MODE[side].load(Acquire) & native::NATIVE == 0
-    {
-        return [None; 4];
-    }
-    NATIVE_INPUT[side].each_ref().map(|n| {
-        let x = f32::from_bits(n.load(Relaxed));
-        x.is_finite().then_some(x)
-    })
-}
-#[cfg_attr(not(test), no_mangle)]
-pub extern "C" fn framecurl_native4() -> bool {
-    MODE.load(Acquire) & native::NATIVE != 0 && SESSION.load(Acquire) > ms()
-}
-#[cfg_attr(not(test), no_mangle)]
-pub extern "C" fn framecurl_native_value(id: u32, finger: u32) -> i32 {
-    if !(1..64).contains(&id) || finger >= 4 || !framecurl_native4() {
-        return -1;
-    }
-    let side = if id == LEFT.load(Acquire) {
-        0
-    } else if id == RIGHT.load(Acquire) {
-        1
-    } else {
-        return -1;
-    };
-    native_read(side)[finger as usize].map_or(-1, |x| (x * 1000.).round() as i32)
-}
 static METER_VALUES: [[AtomicU32; 5]; 2] = [const { [const { AtomicU32::new(u32::MAX) }; 5] }; 2];
 static METER_TIME: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static CALLS: AtomicU64 = AtomicU64::new(0);
@@ -244,19 +270,24 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
         apply_thumbs([LEFT.load(Acquire), RIGHT.load(Acquire)]);
     }
     dest.fill(-1);
-    if SESSION.load(Acquire) <= ms() || REF.get().is_none() {
+    if REF.get().is_none() {
         return;
     }
     let mode = MODE.load(Acquire);
-    for (side, id) in [LEFT.load(Acquire), RIGHT.load(Acquire)]
-        .into_iter()
-        .enumerate()
-    {
-        if id >= 64 || HANDS.load(Acquire) & (1 << side) == 0 {
+    let ids = [LEFT.load(Acquire), RIGHT.load(Acquire)];
+    let (hands, caps) = routes(ids, mode);
+    for (side, id) in ids.into_iter().enumerate() {
+        if hands & (1 << side) == 0 {
             continue;
         }
-        let raw4 = (mode & native::NATIVE != 0).then(|| native_read(side));
-        let level = channels::from_input(id as usize, mode, raw4);
+        let level = channels::levels(
+            if caps & (1 << side) != 0 {
+                id as usize
+            } else {
+                0
+            },
+            mode,
+        );
         let off = 62 + side * 5;
         dest[72 + side] = level.pads[3].map_or(-1, |v| (v * 1000.).round() as i32);
         for (dst, v) in dest[off..off + 3].iter_mut().zip(level.pads) {
@@ -292,7 +323,7 @@ pub unsafe extern "C" fn framecurl_levels(out: *mut i32, len: u32) {
         }
         for j in 0..5 {
             let current = f32::from_bits(METER_VALUES[side][j].load(Relaxed));
-            let shown = if fresh && level.target[j].is_some() && current.is_finite() {
+            let shown = if fresh && current.is_finite() {
                 Some(current)
             } else {
                 level.target[j].or(level.mapped[j])
@@ -383,7 +414,11 @@ pub unsafe extern "C" fn framecurl_frame() {
         .trim()
         .parse::<u32>()
         .unwrap_or(0);
-    let mode = if mode <= 30 && mode & 3 != 3 { mode } else { 0 };
+    let mode = if mode <= 30 && mode & 3 != 3 {
+        native::effective(mode)
+    } else {
+        0
+    };
     if REF.get().is_none() {
         if let Some(poses) = get_refs() {
             let _ = REF.set(poses);
@@ -400,7 +435,8 @@ pub unsafe extern "C" fn framecurl_frame() {
     let active = API.load(Acquire) as *const Input005;
     let linked = !active.is_null()
         && (*active).update_skeleton.load(Acquire) == smooth as *const () as usize;
-    let live = SESSION.load(Acquire) > ms();
+    let (hands, scalar_hands) = routes(ids, mode);
+    let live = hands != 0;
     let caps = ids.map(channels::status);
     let thumb = ids.map(|i| {
         if i < 64 {
@@ -429,11 +465,19 @@ pub unsafe extern "C" fn framecurl_frame() {
         ),
     );
     let _ = fs::rename(s.join("thumb.tmp"), s.join("thumb.txt"));
-    let native4 = mode & native::NATIVE != 0;
+    let [lf, rf] = [0, 1].map(|side| {
+        let t = METER_TIME[side].load(Acquire);
+        if live && t != 0 && ms().saturating_sub(t) < 120 && METER_MODE[side].load(Acquire) == mode
+        {
+            FALLBACK[side].load(Relaxed) as i32
+        } else {
+            -1
+        }
+    });
     let strength = SPREAD.load(Acquire);
     let [lip, lspread] = joints(0);
     let [rip, rspread] = joints(1);
-    report(&format!("mode={mode} relay=direct strength={strength} ip_L_R={lip},{rip} spread_L_R={lspread},{rspread} native4={native4} hands={} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",HANDS.load(Acquire),REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
+    report(&format!("mode={mode} relay=direct strength={strength} ip_L_R={lip},{rip} spread_L_R={lspread},{rspread} auto_native_L_R={lf},{rf} scalar_hands={scalar_hands} hands={hands} refs_ready={} live={live} left_caps=[{}] right_caps=[{}] linked={linked} smoothing={smoothing} left={} right={} calls={} frames_L_R={} {} adjusted_LI_LM_RI_RM={} {} {} {} peak_tenths_raw_out_L_R={} {} {} {}",REF.get().is_some(),caps[0],caps[1],ids[0],ids[1],CALLS.load(Relaxed),cnt[0],cnt[1],cnt[2],cnt[3],cnt[4],cnt[5],peak[0],peak[1],peak[2],peak[3]));
 }
 unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: u32) -> i32 {
     let Some(&orig) = ORIG.get() else { return 1 };
@@ -441,8 +485,7 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     let pass = || orig(this, h, range, bones, n);
     let id = (h >> 32) as u32;
     let mode = MODE.load(Acquire);
-    if SESSION.load(Acquire) <= ms()
-        || range != 1
+    if range != 1
         || n != 31
         || id == 0
         || id >= 64
@@ -452,14 +495,12 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     {
         return pass();
     }
-    let side = if id == LEFT.load(Acquire) {
-        0
-    } else if id == RIGHT.load(Acquire) {
-        1
-    } else {
+    let ids = [LEFT.load(Acquire), RIGHT.load(Acquire)];
+    let Some(side) = ids.iter().position(|v| *v == id) else {
         return pass();
     };
-    if HANDS.load(Acquire) & (1 << side) == 0 {
+    let (hands, caps) = routes(ids, mode);
+    if hands & (1 << side) == 0 {
         return pass();
     }
     let Ok(mut slot) = CACHE[side].try_lock() else {
@@ -477,10 +518,20 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         drop(slot);
         return pass();
     };
-    let raw4 = (mode & native::NATIVE != 0)
-        .then(|| native::curls(raw, &reference[side * 2], &reference[side * 2 + 1]));
-    let level = channels::from_input(id as usize, mode, raw4);
+    // BANK[0] cannot be registered. Discard stale sensor values when
+    // replying to a native skeleton without an active scalar route.
+    let level = channels::levels(
+        if caps & (1 << side) != 0 {
+            id as usize
+        } else {
+            0
+        },
+        mode,
+    );
     let mut target = level.target;
+    let fallback = native::fill_missing(&mut target, mode, || {
+        native::curls(raw, &reference[side * 2], &reference[side * 2 + 1])
+    });
     let mut extra = level.extra;
     // Keep the direct raw meter and three-zone thumb input unchanged.
     if target[0].is_none() && extra[0].is_some_and(|v| v > 0.) {
@@ -509,18 +560,25 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
     } else {
         None
     };
-    let previous = slot
-        .as_ref()
-        .filter(|s| s.handle == h && (s.mode ^ mode) & !native::NATIVE == 0);
+    let previous = slot.as_ref().filter(|s| s.handle == h && s.mode == mode);
     let dt = previous.map_or(0., |s| now.saturating_duration_since(s.when).as_secs_f32());
     let mut tracking = previous.map(|s| s.tracking).unwrap_or_default();
-    if previous.is_some_and(|s| s.mode != mode) {
-        tracking.reset_fingers();
-    }
     let smoothing = SMOOTHING.load(Acquire);
-    tracking.apply(&mut target, &mut point, dt, smoothing);
+    // Unmapped fingers may still be curled in Valve's input. Use those
+    // estimates only for grip strength and never overwrite their poses.
+    let mut filtered = target;
+    if extra[1].is_some() && mode & 4 == 0 {
+        let incoming = native::curls(raw, &reference[side * 2], &reference[side * 2 + 1]);
+        filtered[3..5].copy_from_slice(&incoming[2..4]);
+    }
+    tracking.apply(&mut filtered, &mut point, dt, smoothing);
+    for (v, f) in target.iter_mut().zip(filtered) {
+        if v.is_some() {
+            *v = f;
+        }
+    }
     tracking.joints(&mut extra, dt, smoothing);
-    extra[1] = extra[1].map(|x| 0.5 + (x - 0.5) * SPREAD.load(Acquire) as f32 / 100.);
+    extra[1] = extra[1].map(|x| thumb::scaled_spread(x, SPREAD.load(Acquire), &filtered));
     poses::pose(
         &mut output,
         &reference[side * 2],
@@ -536,6 +594,7 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         &reference[side * 2 + 1],
         target,
         extra,
+        thumb::SpreadMode::decode(SPREAD_MODE.load(Acquire)),
     );
     if let Some(old) = previous {
         for j in 0..2 {
@@ -573,11 +632,7 @@ unsafe extern "C" fn smooth(this: P, h: u64, range: i32, bones: *const Bone, n: 
         for (dest, v) in METER_VALUES[side].iter().zip(target) {
             dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
         }
-        if let Some(values) = raw4 {
-            for (dest, v) in NATIVE_INPUT[side].iter().zip(values) {
-                dest.store(v.map(f32::to_bits).unwrap_or(u32::MAX), Relaxed);
-            }
-        }
+        FALLBACK[side].store(fallback, Relaxed);
         METER_PAD[side].store(
             point.map_or(u64::MAX, |p| {
                 ((p.lateral.to_bits() as u64) << 32) | p.forward.to_bits() as u64
@@ -690,4 +745,53 @@ pub unsafe extern "C" fn framecurl_cleanup() {
         let _ = bind_skeleton(&*p, false);
     }
     report("stopped");
+}
+
+#[test]
+fn native_skeleton_without_scalar_session_has_green_output_but_no_calibration_sample() {
+    unsafe extern "C" fn accept(_: P, _: u64, _: i32, _: *const Bone, _: u32) -> i32 {
+        0
+    }
+    let open = [Bone {
+        pos: [0., 0., 0., 1.],
+        q: [1., 0., 0., 0.],
+    }; 31];
+    let mut closed = open;
+    for i in 0..4 {
+        for j in 0..3 {
+            closed[7 + 5 * i + j].q = [0.8, 0., 0., 0.6];
+        }
+    }
+    let mut hand = open;
+    poses::pose(
+        &mut hand,
+        &open,
+        &closed,
+        [None, Some(0.6), Some(0.4), Some(0.2), Some(0.8)],
+    );
+    assert!(ORIG.set(accept).is_ok());
+    assert!(REF.set([open, closed, open, closed]).is_ok());
+    MODE.store(13, Release);
+    LEFT.store(53, Release);
+    HANDS.store(0, Release);
+    SESSION.store(0, Release);
+    framecurl_skeleton_devices(1u64 << 53);
+    let submit = || unsafe { smooth(ptr::null_mut(), 53u64 << 32 | 1, 1, hand.as_ptr(), 31) };
+    assert_eq!(submit(), 0);
+    assert_eq!(FALLBACK[0].load(Acquire), 15);
+    assert_eq!(COUNTS[0].load(Acquire), 1);
+    for (i, expected) in [0.6, 0.4, 0.2, 0.8].into_iter().enumerate() {
+        let v = f32::from_bits(METER_VALUES[0][i + 1].load(Acquire));
+        assert!((v - expected).abs() < 1e-5);
+    }
+    assert!(!f32::from_bits(METER_VALUES[0][0].load(Acquire)).is_finite());
+    let empty = channels::levels(0, 13);
+    assert_eq!(empty.raw, [None; 5]);
+    assert_eq!(empty.input, [None; 5]);
+    assert_eq!(empty.extra, [None; 2]);
+    framecurl_skeleton_devices(0);
+    assert_eq!(submit(), 0);
+    assert_eq!(COUNTS[0].load(Acquire), 1);
+    MODE.store(0, Release);
+    LEFT.store(64, Release);
 }

@@ -41,6 +41,9 @@ def header(mode,flags,stamp):
  # a legacy packet. No synchronized PC/headset wall clocks are required.
  return struct.pack('<4sBBH',b'FC01',mode,flags,(stamp//1_000_000)%65535+1)
 
+# Accept only fresh arrivals. Hold an already validated hand for a short
+# scheduling gap while the driver still reports that hand as live.
+HAND_HOLD_NS=90_000_000
 class Frames:
  def __init__(self):
   self.mode=0
@@ -63,7 +66,7 @@ class Frames:
   flags=0
   output=[ZERO,ZERO]
   for i,item in enumerate(self.hands):
-   if item and 0<=now-item[0]<45_000_000 and mask&(1<<i):
+   if item and 0<=now-item[0]<HAND_HOLD_NS and mask&(1<<i):
     flags|=1<<i
     output[i]=item[1]
    else:self.hands[i]=None

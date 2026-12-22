@@ -88,10 +88,6 @@ fn sample(state: &mut Option<Axis>, x: f32, dt: f32, amount: f32) -> f32 {
 }
 
 impl Tracking {
-    pub fn reset_fingers(&mut self) {
-        self.curls[1..].fill(None);
-        self.joints[1] = None;
-    }
     // Filter the two inferred DOFs separately, once, at the same timestamp
     // and strength as the existing curl channels.
     pub fn joints(&mut self, v: &mut [Option<f32>; 2], dt: f32, percent: u32) {
@@ -206,17 +202,18 @@ mod tests {
         assert_eq!(x, [Some(0.2), Some(0.8)]);
     }
     #[test]
-    fn switching_inputs_preserves_thumb_filter() {
-        let mut normal = Tracking::default();
-        update(&mut normal, 70, 0.01, 0.2);
-        let mut switched = normal;
-        switched.reset_fingers();
-        let mut a = [Some(0.9); 5];
-        let mut b = a;
-        normal.apply(&mut a, &mut None, 0.01, 70);
-        switched.apply(&mut b, &mut None, 0.01, 70);
-        assert_eq!(a[0], b[0]);
-        assert_eq!(b[1..], [Some(0.9); 4]);
+    fn automatic_input_change_keeps_thumb_and_smooths_return_to_caps() {
+        let mut tr = Tracking::default();
+        let mut v = [Some(0.4), None, Some(0.), None, None];
+        crate::native::fill_missing(&mut v, 1, || [Some(1.); 4]);
+        tr.apply(&mut v, &mut None, 0.01, 70);
+        assert_eq!(v[1], Some(1.));
+        v[1] = Some(0.);
+        crate::native::fill_missing(&mut v, 1, || panic!());
+        tr.apply(&mut v, &mut None, 0.01, 70);
+        assert!(v[1].unwrap() > 0. && v[1].unwrap() < 1.);
+        assert_eq!(v[0], Some(0.4));
+        assert_eq!(v[2], Some(0.));
     }
     #[test]
     fn zero_is_an_exact_bypass_even_after_full_smoothing() {

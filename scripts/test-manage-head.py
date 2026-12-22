@@ -185,7 +185,7 @@ class Lifecycle(unittest.TestCase):
                 self.assertTrue((m.ROOT/'keep.txt').exists())
     def test_project_upgrade_and_reinstall(self):
         self.run_action('install')
-        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n in ('smoothing.txt','spread.txt') else 'saved-'+n)
+        for n in m.CALIBRATION:(m.STATE/n).write_text(PROFILE if n=='preferences.txt' else '40' if n in ('smoothing.txt','spread.txt') else '2' if n=='spread-mode.txt' else '1' if n=='spread-deadzone.txt' else 'saved-'+n)
         (m.STATE/'curl-mode.txt').write_text('5')
         expected=m.calibration_hashes()
         # Simulate a 0.5.3 selection with a missing release folder.
@@ -280,6 +280,37 @@ class Lifecycle(unittest.TestCase):
             self.run_action('install')
         self.assertEqual(m.LIB.read_bytes(),b'old')
         self.assertEqual(m.registrations(),1)
+
+    def test_driver_diagnostics_excludes_paths_and_disabled_drivers(self):
+        plugin=self.home/'third'
+        plugin.mkdir()
+        (plugin/'driver.vrdrivermanifest').write_text('{"name":"addon_A"}')
+        self.registry.parent.mkdir(parents=True,exist_ok=True)
+        self.registry.write_text(json.dumps(dict(external_drivers=[str(plugin)],log=[str(self.home)])))
+        (self.home/'vrserver.txt').write_text('Not loading driver addon_A because it is disabled\nLoaded server driver addon_B (IServerTrackedDeviceProvider_004) from /private\nLoaded server driver cv (IServerTrackedDeviceProvider_004) from /private')
+        self.assertEqual(m.driver_diagnostics(),dict(registered=['addon_A'],loaded=['addon_B'],owners={},hints=[]))
+        (plugin/'driver.vrdrivermanifest').write_text('{"name":"00vrinput_test"}')
+        (self.home/'vrserver.txt').write_text('Loaded server driver 00vrinput_test (IServerTrackedDeviceProvider_004) from /custom/Gunstock Buddy/test')
+        report=m.driver_diagnostics()
+        self.assertEqual(report['registered'],['00vrinput_test'])
+        self.assertEqual(report['loaded'],['00vrinput_test'])
+        self.assertEqual(report['owners'],{})
+        self.assertEqual(report['hints'],['00vrinput','GunstockBuddy'])
+    def test_input_preserves_zero_vs_absent_and_never_logs_values(self):
+        m.STATE.mkdir(parents=True,exist_ok=True)
+        (m.STATE/'compat-status.txt').write_text('FRAME_COMPAT_STATUS_1 1 active 255')
+        path=m.STATE/'curl-status.txt'
+        path.write_text('linked=true live=true refs_ready=true left_caps=[trigger=0.000/1 grip=-1.000/0 ring=0.320/3 private=0.999/1] right_caps=[]')
+        with patch.object(m,'trace') as log:
+            m.input_details()
+            log.assert_any_call('route-active')
+            log.assert_any_call('caps-state',7)
+            log.assert_any_call('caps-left',7,5)
+            log.assert_any_call('caps-right',0,0)
+            self.assertNotIn('private',str(log.call_args_list))
+            os.utime(path,(1,1))
+            m.input_details()
+            log.assert_called_with('caps-stale')
 
     def test_background_logs_only_import_known_format(self):
         self.run_action('install')

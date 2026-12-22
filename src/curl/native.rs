@@ -1,15 +1,37 @@
 //! Extract curl from Valve's incoming parent-space bones before any remapping.
-//! Bit 4 temporarily overrides the four finger groups. Keep their prior modes
-//! in the low bits so switching back restores them, including hybrid and off.
 use crate::filter::Hand;
-pub const NATIVE: u32 = 16;
 
+// Ignore the former global Native fingers override, retaining the user's
+// group, hybrid and thumb settings in the low four bits.
 pub fn effective(mode: u32) -> u32 {
-    if mode & NATIVE != 0 {
-        (mode & 8) | 5
-    } else {
-        mode
+    mode & 15
+}
+
+// A quiet electrode can be reporting a valid constant, including zero.
+// Use the runtime's joint estimate only where a mapped finger has no
+// capacitive sample. Never mix estimates into the calibration source.
+pub fn fill_missing(
+    target: &mut [Option<f32>; 5],
+    mode: u32,
+    estimate: impl FnOnce() -> [Option<f32>; 4],
+) -> u32 {
+    let mode = effective(mode);
+    let mut mask = 0;
+    for i in 0..4 {
+        let enabled = if i < 2 { mode & 3 != 0 } else { mode & 4 != 0 };
+        if enabled && target[i + 1].is_none() {
+            mask |= 1 << i;
+        }
     }
+    if mask != 0 {
+        let values = estimate();
+        for i in 0..4 {
+            if mask & (1 << i) != 0 {
+                target[i + 1] = values[i];
+            }
+        }
+    }
+    mask
 }
 
 fn dot(a: [f32; 4], b: [f32; 4]) -> f32 {
@@ -55,11 +77,23 @@ mod tests {
     use super::*;
     use crate::{filter::Bone, poses};
     #[test]
-    fn reversible_four_finger_override_preserves_thumb_and_wire_modes() {
-        for original in [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14] {
-            let switched = original ^ NATIVE;
-            assert_eq!(effective(switched), 5 | (original & 8));
-            assert_eq!(effective(switched ^ NATIVE), original);
+    fn auto_is_per_finger_and_never_replaces_a_valid_zero_or_thumb() {
+        let mut v = [Some(0.3), Some(0.), None, Some(0.6), None];
+        assert_eq!(
+            fill_missing(&mut v, 13, || [Some(1.), Some(0.7), Some(1.), Some(0.4)]),
+            10
+        );
+        assert_eq!(v, [Some(0.3), Some(0.), Some(0.7), Some(0.6), Some(0.4)]);
+        assert_eq!(fill_missing(&mut v, 13, || panic!()), 0);
+        let mut missing = [None; 5];
+        assert_eq!(fill_missing(&mut missing, 8, || panic!()), 0);
+        assert_eq!(
+            fill_missing(&mut missing, 1, || [Some(0.4), None, Some(0.8), Some(0.9)]),
+            3
+        );
+        assert_eq!(missing, [None, Some(0.4), None, None, None]);
+        for mode in [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14] {
+            assert_eq!(effective(mode | 16), mode);
         }
     }
     #[test]

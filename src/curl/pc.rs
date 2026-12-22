@@ -52,6 +52,7 @@ extern "system" {
     fn VirtualProtect(p: P, size: usize, access: u32, previous: *mut u32) -> i32;
     fn VirtualQuery(p: P, info: *mut Page, len: usize) -> usize;
     fn GetModuleHandleW(name: *const u16) -> P;
+    fn GetModuleFileNameW(module: P, buf: *mut u16, len: u32) -> u32;
 }
 #[repr(C)]
 #[derive(Default)]
@@ -75,6 +76,37 @@ fn report(s: &str) {
         let _ = fs::rename(tmp, root.join("status.txt"));
     }
 }
+// Report only the module name of a foreign skeleton callback in this
+// process. A module in the chain may still forward input correctly.
+unsafe fn callback_owner(api: &Input005) -> String {
+    let current = api.update_skeleton.load(Acquire);
+    if current == 0 || current == pose as *const () as usize {
+        return String::new();
+    }
+    let mut page = Page::default();
+    if VirtualQuery(current as P, &mut page, std::mem::size_of::<Page>()) == 0
+        || page.allocation == 0
+        || page.allocation == GetModuleHandleW(ptr::null()) as usize
+    {
+        return String::new();
+    }
+    let mut path = [0u16; 1024];
+    let n = GetModuleFileNameW(page.allocation as P, path.as_mut_ptr(), path.len() as u32) as usize;
+    if n == 0 || n >= path.len() {
+        return String::new();
+    }
+    let full = String::from_utf16_lossy(&path[..n]);
+    let name = full.rsplit(['\\', '/']).next().unwrap_or("");
+    if name.len() > 64
+        || !name.to_ascii_lowercase().ends_with(".dll")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return String::new();
+    }
+    format!(" skeleton_owner={name}")
+}
 static PREV: OnceLock<Update> = OnceLock::new();
 static API: AtomicUsize = AtomicUsize::new(0);
 static PROPS: AtomicUsize = AtomicUsize::new(0);
@@ -87,7 +119,94 @@ struct Source {
     mode: u8,
     bones: Hand,
 }
-static POSE: [Mutex<Option<Source>>; 2] = [const { Mutex::new(None) }; 2];
+// Single writer (RunFrame), concurrent SteamVR readers. Publish into the
+// inactive slot so a reader never falls back just because a packet arrived.
+struct PoseBuffer {
+    current: AtomicUsize,
+    slots: [std::sync::RwLock<Option<Source>>; 2],
+}
+impl PoseBuffer {
+    const fn new() -> Self {
+        Self {
+            current: AtomicUsize::new(2),
+            slots: [const { std::sync::RwLock::new(None) }; 2],
+        }
+    }
+    fn publish(&self, next: Option<Source>) {
+        if next.is_none() {
+            self.current.store(2, Release);
+            return;
+        }
+        let index = usize::from(self.current.load(Acquire) == 0);
+        if let Ok(mut slot) = self.slots[index].try_write() {
+            *slot = next;
+            drop(slot);
+            self.current.store(index, Release);
+        }
+    }
+    fn read(&self) -> Option<std::sync::RwLockReadGuard<'_, Option<Source>>> {
+        for _ in 0..2 {
+            let index = self.current.load(Acquire);
+            let Some(slot) = self.slots.get(index) else {
+                return None;
+            };
+            if let Ok(guard) = slot.try_read() {
+                if self.current.load(Acquire) == index
+                    && guard
+                        .as_ref()
+                        .is_some_and(|s| s.when.elapsed().as_millis() < 110)
+                {
+                    return Some(guard);
+                }
+            }
+        }
+        None
+    }
+}
+static POSE: [PoseBuffer; 2] = [const { PoseBuffer::new() }; 2];
+#[test]
+fn publish_while_reading_and_clear() {
+    let p = PoseBuffer::new();
+    let make = |mode| Source {
+        mode,
+        when: Instant::now(),
+        bones: [Bone {
+            pos: [0.; 4],
+            q: [1., 0., 0., 0.],
+        }; 31],
+    };
+    p.publish(Some(make(1)));
+    let old = p.read().unwrap();
+    p.publish(Some(make(2)));
+    assert_eq!(p.read().unwrap().as_ref().unwrap().mode, 2);
+    assert_eq!(old.as_ref().unwrap().mode, 1);
+    p.publish(None);
+    assert!(p.read().is_none());
+    drop(old);
+    let mut expired = make(1);
+    expired.when -= std::time::Duration::from_millis(151);
+    p.publish(Some(expired));
+    assert!(p.read().is_none());
+}
+// Measure successful calls into SteamVR, independently of the relay tick.
+// Unknown (-1) avoids attributing submissions to a newly assigned device.
+fn submitted_hz(previous: u64, count: u64, elapsed: std::time::Duration, same_hand: bool) -> f64 {
+    if !same_hand || count < previous || elapsed.is_zero() || elapsed.as_secs_f64() > 2. {
+        return -1.;
+    }
+    (count - previous) as f64 / elapsed.as_secs_f64()
+}
+#[test]
+fn submission_frequency_uses_elapsed_time_and_resets() {
+    use std::time::Duration;
+    let dt = Duration::from_millis(400);
+    assert_eq!(submitted_hz(42, 78, dt, true), 90.);
+    assert_eq!(submitted_hz(11, 59, dt, true), 120.);
+    assert_eq!(submitted_hz(12, 12, dt, true), 0.);
+    assert_eq!(submitted_hz(12, 1, dt, true), -1.);
+    assert_eq!(submitted_hz(12, 45, dt, false), -1.);
+    assert_eq!(submitted_hz(0, 40, Duration::from_secs(3), true), -1.);
+}
 struct Stream {
     socket: UdpSocket,
     last: Instant,
@@ -114,10 +233,10 @@ unsafe extern "C" fn pose(this: P, h: u64, range: i32, bones: *const Bone, n: u3
     let Some(s) = IDS.iter().position(|x| x.load(Acquire) == id) else {
         return pass();
     };
-    let Ok(lock) = POSE[s].try_lock() else {
+    let Some(lock) = POSE[s].read() else {
         return pass();
     };
-    let Some(src) = lock.as_ref().filter(|v| v.when.elapsed().as_millis() < 110) else {
+    let Some(src) = lock.as_ref() else {
         drop(lock);
         return pass();
     };
@@ -225,7 +344,7 @@ unsafe extern "C" fn init(_: P, ctx: P) -> i32 {
     };
     let api = table::<Input005>(input);
     if !connect(api, true) {
-        report("unsupported-layout");
+        report(&format!("unsupported-layout{}", callback_owner(api)));
         return 0;
     }
     API.store(ptr::from_ref(api) as usize, Release);
@@ -285,15 +404,15 @@ unsafe extern "C" fn frame(_: P) {
             } else {
                 None
             };
-            if let Ok(mut lock) = p.try_lock() {
-                *lock = next;
-            }
+            p.publish(next);
         }
     }
     if s.last.elapsed().as_millis() < 350 {
         return;
     }
-    s.last = Instant::now();
+    let now = Instant::now();
+    let elapsed = now.saturating_duration_since(s.last);
+    s.last = now;
     let p = PROPS.load(Acquire) as P;
     if p.is_null() {
         return;
@@ -301,26 +420,32 @@ unsafe extern "C" fn frame(_: P) {
     let ids = controller::ids(p);
     let counts = COUNT.each_ref().map(|v| v.load(Relaxed));
     let mut submitted = 0u8;
+    let mut hz = [-1.; 2];
     for j in 0..2 {
         let previous_id = IDS[j].swap(ids[j], AcqRel);
+        hz[j] = submitted_hz(
+            s.previous[j],
+            counts[j],
+            elapsed,
+            previous_id == ids[j] && ids[j] < 64,
+        );
         if previous_id != ids[j] {
-            if let Ok(mut pose) = POSE[j].try_lock() {
-                *pose = None;
-            }
+            POSE[j].publish(None);
         } else if ids[j] < 64 && counts[j] != s.previous[j] {
             submitted |= 1 << j;
         }
     }
     s.previous = counts;
-    let active = POSE.each_ref().map(|x| {
-        x.try_lock().ok().is_some_and(|p| {
-            p.as_ref()
-                .is_some_and(|t| t.when.elapsed().as_millis() < 110)
-        })
-    });
+    let active = POSE.each_ref().map(|x| x.read().is_some());
     let received = (active[0] as u8) | ((active[1] as u8) << 1);
     let synced = received & submitted;
-    report(&format!("ready devices={ids:?} active={active:?} received={received} synced={synced} packets={} mode={} hands={} seen={} id={} submitted={counts:?}",s.packets,s.mode,s.flags,SEEN.load(Relaxed),LAST_ID.load(Relaxed)));
+    let input = API.load(Acquire) as *const Input005;
+    let owner = if input.is_null() {
+        String::new()
+    } else {
+        callback_owner(&*input)
+    };
+    report(&format!("ready devices={ids:?} active={active:?} received={received} synced={synced} packets={} mode={} hands={} seen={} id={} submitted={counts:?} left_hz={:.2} right_hz={:.2}{owner}",s.packets,s.mode,s.flags,SEEN.load(Relaxed),LAST_ID.load(Relaxed),hz[0],hz[1]));
 }
 unsafe extern "C" fn cleanup(_: P) {
     PROPS.store(0, Release);
@@ -333,6 +458,9 @@ unsafe extern "C" fn cleanup(_: P) {
     }
     if let Ok(mut s) = STREAM.lock() {
         *s = None;
+        for pose in &POSE {
+            pose.publish(None);
+        }
     }
     let _ = fs::remove_file(dir().join("port.txt"));
     report("stopped");

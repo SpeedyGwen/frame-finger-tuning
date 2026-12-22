@@ -2,11 +2,31 @@
 
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
-[下载 Windows x64 单文件版 v1.0.0](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.0.0/FrameFingerTuning-1.0.0.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[下载 Windows x64 单文件版 v1.1.0](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
 
 通过 Steam Frame 原装手柄的电容信号控制十指连续弯曲。你可以在头显里校准，用于一体机游戏，也可以通过 Steam Link 将手骨同步到支持骨骼输入的 PCVR 游戏。
 
 Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/frame-finger-correction)。本版基于 [SgZincanya/frame-finger-tuning 的 52939fd](https://github.com/SgZincanya/frame-finger-tuning/tree/52939fdc35733182d1205a64240cadfd9cc5b42d) 继续开发。社区独立维护，与 Valve 无隶属关系。Windows 程序未签名。
+
+## 1.1.0 更新
+
+运行 **FrameFingerTuning-1.1.0.exe** 升级两端。需要更新头显时，程序会先询问是否安装并重启头显 SteamVR，取消即可停止。若安装时 PC SteamVR 正在运行，请在完成后重启一次。
+
+**手指开合**　滑块右侧的范围按钮依次切换「全指」「四指」「仅食指」。全指包含拇指，四指让拇指独立。最右侧的「食指死区」可以单独开启。肩键和扳机决定方向，握得越紧，开合幅度越小。半握时保留约 91%，握紧时约 13%。设置按手柄的映射状态生效。
+
+![握拳时的开合曲线](docs/grip-response-zh.png)
+
+**后台运行**　点「退出应用」，在 5 秒内选择「后台运行」。也可点仪表板关闭按钮。面板和图标会隐藏，手骨继续同步。从应用列表再次打开可唤回。选择「退出应用」并确认才停止映射。
+
+**同步与诊断**　首页的左右手 Hz 分别统计电脑端成功提交给 SteamVR 的次数。缺少统计时显示横线。网络分段到达时会先拼成完整手骨帧，短暂中断最多保留 150 毫秒，明确断开后停止。进入「执行日志 → 重新检查插件」查看注册、加载与实际回调信息。没有头显凭据时只检查电脑。
+
+四指现在逐指自动选择输入。优先使用电容，缺少样本时临时采用 SteamVR 原生手骨的弯曲量。蓝条和校准只使用真实电容样本，0% 和静止值都有效。拇指仍按原有三分区和末节设置工作。可在电脑端「查询版本 → 执行日志」查看各手的输入来源和插件提示。
+
+「手指开合」右侧的「食指死区」默认关闭。扳机悬空仍有底值时，开启补偿并设置该手的食指死区，再打开此按钮。两个触点先各自扣除死区，再计算开合。详见[输入排查指南](docs/steam-frame-input-101.zh.md)。
+
+打开 PC 窗口会检查 GitHub 的最新正式版，只提示下载。
+
+![1.1.0 · Finger spread](docs/spread-controls.png)
 
 ## 1.0.0 更新
 
@@ -14,11 +34,9 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 
 **食指弯曲** 使用扳机和肩键原始电容中的较大值，再应用食指校准。默认死区为 20%，轻触时可以先控制开合。自动归零取 20% 和实测死区中的较大值。精细调节可手动调低。混合模式的机械按压只影响弯曲。
 
-**手指开合** 使用肩键与扳机表面的原始电容占比。肩键占优张开，扳机占优收拢。两者相等或同时为零时回到自然位置。食指死区、满触和握拳程度不会改变开合。开合滑块控制幅度，初始为 50%，0% 关闭。只联动开启映射的手指。
+**手指开合** 使用肩键与扳机表面的原始电容占比。肩键占优张开，扳机占优收拢。两者相等或同时为零时回到自然位置。当前版本的死区选项和握拳衰减见上文。开合滑块控制幅度，初始为 50%，0% 关闭。只联动开启映射的手指。
 
 **手指平滑** 调节各指弯曲、拇指末节、空间移动和开合的响应速度。0% 直出，调高会抑制抖动并增加延迟。蓝条和校准用的原始读数不经过滤波。
-
-**从 0.6.0 升级**　打开 **FrameFingerTuning-1.0.0.exe**，点击「一键升级」。本次电脑驱动和后台同步程序未变，也可以只更新头显。原有校准会保留。
 
 打开 PC 程序时会填入上次配对的头显地址。如果已保存该地址的 SSH 凭据，程序会自动核对指纹并查询版本。头显离线时最多重试两次。更换 IP 后请重新选择地址。自动连接不会安装或重启驱动。
 
@@ -29,8 +47,6 @@ Forked from [wassan0330/frame-finger-correction](https://github.com/wassan0330/f
 打开 SteamVR 仪表板时，[头显驱动](src/curl/relay.rs) 会继续向已配对的同步程序提供实时手骨。电脑按采样时间插值，减少串流抖动。发送频率约每 250 毫秒刷新一次，0 Hz 表示当前没有有效手骨帧，横线表示暂无统计。
 
 OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamVR 文件恢复参考姿态。
-
-在「快速校准」或「精细调节」打开 **四指原生输入**，食指、中指、无名指和小指的弯曲量由 SteamVR 原生关节旋转估算。蓝条始终显示原始电容，绿条显示输出。校准、分指和手指平滑仍然生效。拇指保持三路电容输入，弯曲和空间移动都使用同一套防抖。关闭后恢复之前的四指模式。两种输入共用校准，对比时请先保持校准不变。
 
 底部的 **手指平滑** 同时控制双手所有映射手指的平滑与防抖。0% 直出，建议从 40% 开始。快速松开后若仍有回弹，可向右调高。如果回握跟手性不足，向左调低。蓝条与校准样本保持原始输入。
 
@@ -64,6 +80,8 @@ OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamV
 
 ## 头显校准
 
+快速校准和精细调节页均可点击「退出应用」，在五秒内选择「后台运行」，或直接点击仪表板底栏的关闭按钮，隐藏面板和图标并保持映射。再次启动应用可唤回面板。确认「退出应用」会停止映射。
+
 | 步骤 | 操作 |
 | --- | --- |
 | 张手归零 | 松开扳机，抬起拇指，放松张手。准备 3 秒，保持 1.5 秒。在同一快速校准页重试时，只补测未通过的手指。 |
@@ -79,7 +97,7 @@ OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamV
 
 - **采样与归零**　头显端的 [C++ 校准模块](src/correction/frame-finger-bank.hpp) 验证手柄身份并管理每指校准范围。归零期间即使电容值不再变化，也可通过同手持续更新的骨骼帧确认静止读数。
 - **手骨生成**　[Rust 输入通道](src/curl/channels.rs) 将原始值减去零点，再除以有效行程并限制在 0–1。[分指算法](src/curl/separation.rs) 按方向扣除较弱通道中的串扰。[拇指算法](src/curl/thumb.rs) 融合三路信号，绕拇指根部局部 Y 轴进行侧展，再通过 [参考姿态插值](src/curl/poses.rs) 生成手骨。
-- **串流**　[头显同步服务](scripts/auto-host.py) 在匹配的 Steam Link 会话中向配对电脑提供 TLS 手骨流。[接收器](scripts/interpolate.rs) 用 18 ms 缓冲进行 100 Hz 目标插值，超过 75 ms 未收到新数据时停止沿用旧帧。输出频率与硬件采样率、游戏帧率不同。
+- **串流**　[头显同步服务](scripts/auto-host.py) 在匹配的 Steam Link 会话中向配对电脑提供 TLS 手骨流。[接收器](scripts/interpolate.rs) 用 18 ms 缓冲进行 100 Hz 目标插值，间隔超过 75 ms 时不跨段插值，网络静默最多保留 150 ms，明确断开立即清除。输出频率与硬件采样率、游戏帧率不同。
 - **注册**　运行时通过 [OpenVR Applications](scripts/autostart.rs) 注册同步程序。关闭时通过 [配置模块](scripts/pc_config.rs) 更新清单列表及本应用自启项。驱动由 SteamVR 的 `vrpathreg` 注册。
 
 ## 兼容性与恢复
@@ -101,3 +119,5 @@ cargo fetch --locked
 ```
 
 [MIT 许可](LICENSE) · [项目来源](NOTICE.md) · [OpenVR 许可](third_party/openvr-driver/LICENSE) · [第三方声明](scripts/THIRD-PARTY-NOTICES.txt)
+
+感谢 [TheValkyrja](https://github.com/TheValkyrja) 提供的[后台运行与唤回](https://github.com/WhitefoxQAQ/frame-finger-tuning/pull/5)、[开合范围](https://github.com/WhitefoxQAQ/frame-finger-tuning/pull/9)和[重启确认](https://github.com/WhitefoxQAQ/frame-finger-tuning/pull/6)方案。

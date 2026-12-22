@@ -9,6 +9,9 @@ use windows_sys::Win32::{
 };
 
 pub fn running() -> io::Result<bool> {
+    server_pid().map(|pid|pid.is_some())
+}
+pub fn server_pid() -> io::Result<Option<u32>> {
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
@@ -23,7 +26,7 @@ pub fn running() -> io::Result<bool> {
             if ok == 0 {
                 let err = io::Error::last_os_error();
                 break if err.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
-                    Ok(false)
+                    Ok(None)
                 } else {
                     Err(err)
                 };
@@ -36,7 +39,7 @@ pub fn running() -> io::Result<bool> {
             if String::from_utf16_lossy(&entry.szExeFile[..end])
                 .eq_ignore_ascii_case("vrserver.exe")
             {
-                break Ok(true);
+                break Ok(Some(entry.th32ProcessID));
             }
             ok = Process32NextW(snapshot, &mut entry);
         };

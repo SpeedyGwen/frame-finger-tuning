@@ -4,6 +4,8 @@ mod autostart;
 mod credentials;
 mod desktop;
 mod discovery;
+mod driver_info;
+mod updates;
 mod headset;
 mod language;
 mod pairing;
@@ -306,7 +308,7 @@ fn run() -> io::Result<()> {
     if args[1] != "--cli" {
         return Err(io::Error::other("未知参数"));
     }
-    println!("Frame 指尖调校   |   连续手骨 Release   1.0.0 · 100 Hz\n\n1  头显端安装或升级，保留现有校准\n2  查询驱动状态\n3  恢复原生手骨，保留调校面板\n4  头显端回退版本，首次安装则卸载\n\n5  安装电脑端 SteamVR 配套驱动\n6  临时手动同步（仅排障）\n7  取消注册电脑端驱动\n8  查询电脑端状态\n9  配对并启用自动同步（推荐，仅首次需要）\n10  关闭自动同步并解除配对\n11  仅暂停电脑端自动同步\n12  恢复自动同步\n0  退出\n");
+    println!("Frame 指尖调校   |   连续手骨 Release   1.1.0 · 100 Hz\n\n1  头显端安装或升级，保留现有校准\n2  查询驱动状态\n3  恢复原生手骨，保留调校面板\n4  头显端回退版本，首次安装则卸载\n\n5  安装电脑端 SteamVR 配套驱动\n6  临时手动同步（仅排障）\n7  取消注册电脑端驱动\n8  查询电脑端状态\n9  配对并启用自动同步（推荐，仅首次需要）\n10  关闭自动同步并解除配对\n11  仅暂停电脑端自动同步\n12  恢复自动同步\n0  退出\n");
     let action = match ask("请选择 [0] > ")?.as_str() {
         "1" => "install",
         "2" => "status",
@@ -360,7 +362,13 @@ fn run() -> io::Result<()> {
         println!("地址无效，请填写内网 IPv4 地址。");
         return Ok(());
     };
-    let when = if matches!(action, "install" | "rollback")
+    let when = if action=="install" {
+        if !ask("安装或升级将重启头显 SteamVR，串流会中断。确认继续？ [y/N] > ")?.eq_ignore_ascii_case("y") {
+            println!("已取消，设备设置未变更。");
+            return Ok(());
+        }
+        "restart"
+    } else if action=="rollback"
         && ask("完成后立即重启头显 SteamVR？串流会中断 [y/N] > ")?.eq_ignore_ascii_case("y")
     {
         "restart"

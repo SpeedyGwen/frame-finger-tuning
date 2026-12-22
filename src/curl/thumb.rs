@@ -222,8 +222,17 @@ fn joint(h: &mut Hand, chain: std::ops::RangeInclusive<usize>, aux: usize, rotat
     h[aux].pos[..3].copy_from_slice(&p);
     h[aux].q = mul(delta, h[aux].q);
 }
-// Independent of curl: shoulder = fan out, trigger = close toward
-// the middle finger. Positive MCP Y moves toward the thumb on both hands.
+// The shoulder/trigger ratio sets direction independently. Scale the
+// displacement from neutral once, after filtering. Keep a light grip
+// nearly unconstrained and leave a small range at a tight fist.
+pub fn grip_gain(fingers: &[Option<f32>; 5]) -> f32 {
+    let g = (fingers[1..].iter().flatten().sum::<f32>() * 0.25).clamp(0., 1.);
+    1. - 0.87 * g * g * g * (0.65 + 0.35 * g)
+}
+pub fn scaled_spread(ratio: f32, strength: u32, fingers: &[Option<f32>; 5]) -> f32 {
+    0.5 + (ratio - 0.5) * grip_gain(fingers) * (strength.min(100) as f32 / 100.)
+}
+// Positive MCP Y moves toward the thumb on both hands.
 const FAN: [f32; 5] = [-16., 22., 4., -10., -24.];
 fn fan(h: &mut Hand, enabled: [bool; 5], amount: f32) {
     if amount.abs() < 0.0001 {
@@ -234,8 +243,7 @@ fn fan(h: &mut Hand, enabled: [bool; 5], amount: f32) {
         if !enabled[digit] {
             continue;
         }
-        // Each root has a fixed range. Neither flexion nor the calibration
-        // window may change the angular excursion of this independent axis.
+        // The common grip envelope has already been applied.
         let (sn, cs) = (angle.to_radians() * amount * 0.5).sin_cos();
         if digit == 0 {
             let q = mul([cs, sn, 0., 0.], h[2].q);
@@ -249,12 +257,30 @@ fn fan(h: &mut Hand, enabled: [bool; 5], amount: f32) {
         }
     }
 }
+// Keep PR #9's persisted 0/1 meanings. Four excludes the thumb root
+// while still allowing the independently controlled thumb tip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpreadMode {
+    All,
+    Index,
+    Four,
+}
+impl SpreadMode {
+    pub fn decode(n: u32) -> Self {
+        match n {
+            1 => Self::Index,
+            2 => Self::Four,
+            _ => Self::All,
+        }
+    }
+}
 pub fn articulate(
     h: &mut Hand,
     open: &Hand,
     fist: &Hand,
     curl: [Option<f32>; 5],
     extra: [Option<f32>; 2],
+    spread_mode: SpreadMode,
 ) {
     if let Some(ip) = extra[0] {
         if curl[0] != Some(ip) {
@@ -263,7 +289,13 @@ pub fn articulate(
         }
     }
     if let Some(x) = extra[1] {
-        fan(h, curl.map(|v| v.is_some()), (2. * x - 1.).clamp(-1., 1.));
+        let mut enabled = curl.map(|v| v.is_some());
+        match spread_mode {
+            SpreadMode::All => (),
+            SpreadMode::Four => enabled[0] = false,
+            SpreadMode::Index => enabled = [false, enabled[1], false, false, false],
+        }
+        fan(h, enabled, (2. * x - 1.).clamp(-1., 1.));
     }
 }
 
@@ -301,6 +333,25 @@ mod tests {
         }
     }
     #[test]
+    fn grip_response_is_monotonic_and_symmetric() {
+        let mut last = 1.;
+        for n in 0..=1000 {
+            let g = n as f32 / 1000.;
+            let mut v = [Some(g); 5];
+            let gain = grip_gain(&v);
+            assert!(gain <= last + 1e-6 && last - gain < 0.0031);
+            last = gain;
+            v[0] = Some(1. - g);
+            assert_eq!(grip_gain(&v), gain);
+            assert_eq!(scaled_spread(1., 0, &v), 0.5);
+            assert_eq!(scaled_spread(0.5, 100, &v), 0.5);
+            assert!((scaled_spread(1., 80, &v) + scaled_spread(0., 80, &v) - 1.).abs() < 1e-6);
+        }
+        assert!((last - 0.13).abs() < 1e-6);
+        assert!((grip_gain(&[Some(0.5); 5]) - 0.91).abs() < 0.002);
+        assert!(grip_gain(&[None, Some(1.), Some(0.), Some(0.), Some(0.)]) > 0.98);
+    }
+    #[test]
     fn bent_roots_preserve_same_relative_range() {
         use crate::filter::{angle, Bone};
         let mut hand = [Bone {
@@ -320,10 +371,63 @@ mod tests {
                     &hand,
                     [Some(x as f32 / 10.); 5],
                     [None, Some(v)],
+                    SpreadMode::All,
                 );
                 for j in 0..5 {
                     let i = 2 + j * 5;
                     assert!((angle(h[i], hand[i]) - (gain * FAN[j]).abs()).abs() < 0.005);
+                }
+            }
+        }
+    }
+    #[test]
+    fn index_spread_isolated_from_thumb_ip() {
+        use crate::filter::Bone;
+        for side in [-1., 1.] {
+            let open = [Bone {
+                pos: [0.02 * side, 0., 0., 1.],
+                q: [1., 0., 0., 0.],
+            }; 31];
+            let mut fist = open;
+            fist[4].q = [0.8, 0., 0., 0.6 * side];
+            for index in [None, Some(0.5)] {
+                let mut curl = [Some(0.); 5];
+                curl[1] = index;
+                for ip in [0., 0.3, 1.] {
+                    let mut baseline = open;
+                    articulate(
+                        &mut baseline,
+                        &open,
+                        &fist,
+                        curl,
+                        [Some(ip), None],
+                        SpreadMode::Index,
+                    );
+                    assert_eq!(baseline[26] != open[26], ip != 0.);
+                    for strength in [0., 50., 100.] {
+                        for raw in [0., 0.5, 1.] {
+                            let spread = 0.5 + (raw - 0.5) * strength / 100.;
+                            let mut hand = open;
+                            articulate(
+                                &mut hand,
+                                &open,
+                                &fist,
+                                curl,
+                                [Some(ip), Some(spread)],
+                                SpreadMode::Index,
+                            );
+                            let bits = |b: Bone| (b.pos.map(f32::to_bits), b.q.map(f32::to_bits));
+                            let moves = index.is_some() && spread != 0.5;
+                            for i in 0..31 {
+                                assert_eq!(
+                                    bits(hand[i]) != bits(baseline[i]),
+                                    moves && matches!(i, 7 | 27),
+                                    "bone {i}"
+                                );
+                            }
+                            assert_eq!(hand[7].pos, baseline[7].pos);
+                        }
+                    }
                 }
             }
         }
@@ -338,7 +442,14 @@ mod tests {
         let mut fist = open;
         fist[4].q = [0.70710677, 0., 0., 0.70710677];
         let mut h = open;
-        articulate(&mut h, &open, &fist, [Some(0.); 5], [Some(1.), Some(1.)]);
+        articulate(
+            &mut h,
+            &open,
+            &fist,
+            [Some(0.); 5],
+            [Some(1.), Some(1.)],
+            SpreadMode::All,
+        );
         assert!(valid(&h));
         assert_eq!(h[4].q, fist[4].q);
         assert!((angle(h[7], open[7]) - FAN[1]).abs() < 0.005);
@@ -355,6 +466,24 @@ mod tests {
             assert!((angle(h[index], open[index]) - angle_deg.abs()).abs() < 0.01);
             assert_eq!(open[index].pos, h[index].pos);
         }
+        let mut four = open;
+        articulate(
+            &mut four,
+            &open,
+            &fist,
+            [Some(0.); 5],
+            [Some(1.), Some(1.)],
+            SpreadMode::Four,
+        );
+        assert_eq!(four[2], open[2]);
+        assert_eq!(four[4], fist[4]);
+        for i in [7, 12, 17, 22, 27, 28, 29, 30] {
+            assert_eq!(four[i], h[i]);
+        }
+        assert_eq!(SpreadMode::decode(0), SpreadMode::All);
+        assert_eq!(SpreadMode::decode(1), SpreadMode::Index);
+        assert_eq!(SpreadMode::decode(2), SpreadMode::Four);
+        assert_eq!(SpreadMode::decode(3), SpreadMode::All);
         let mut disabled = open;
         fan(&mut disabled, [true; 5], 0.);
         assert_eq!(disabled, open);
@@ -369,7 +498,14 @@ mod tests {
         assert!(together[7].q[2] < 0. && together[22].q[2] > 0.);
         assert!(h[7].q[2] > 0. && h[22].q[2] < 0.);
         let mut closed = open;
-        articulate(&mut closed, &open, &fist, [Some(1.); 5], [None, Some(1.)]);
+        articulate(
+            &mut closed,
+            &open,
+            &fist,
+            [Some(1.); 5],
+            [None, Some(1.)],
+            SpreadMode::All,
+        );
         for digit in 0..5 {
             let i = 2 + digit * 5;
             assert_eq!(closed[i].q, h[i].q);

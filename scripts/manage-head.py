@@ -2,7 +2,7 @@
 import math, struct, shutil, fcntl, hashlib, io, json, os, platform, re, signal, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 LEGACY = {
     'ab501a32819b6f5057511cea389fb8a8294b2ee17e1936b2f2380530baccfec6':'0.4.1',
     '433e1685fc2fa8a99d9cf02c73cf3a7ab084933ebbd8c86a5832ef3b1a624ad3':'0.5.0',
@@ -243,7 +243,92 @@ def reference_pending():
     except OSError:
         return True
 
+def driver_diagnostics():
+    # SteamVR logs report successful loads, not proof of interception.
+    def safe(name):
+        return isinstance(name,str) and re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,63}',name)
+    hints=set()
+    def hint(text):
+        compact=re.sub('[^a-z0-9]','',text.lower())
+        if 'gunstockbuddy' in compact:hints.add('GunstockBuddy')
+        if '00vrinput' in compact:hints.add('00vrinput')
+    registered=set()
+    loaded=set()
+    owners={}
+    try:
+        config=json.loads((HOME/'.config/openvr/openvrpaths.vrpath').read_text())
+        try:
+            runtime=Path(config['runtime'][0])
+            if runtime.is_absolute():
+                for driver in (runtime/'drivers').iterdir():
+                    if driver.is_dir():hint(driver.name)
+        except (OSError,KeyError,TypeError,IndexError):pass
+        for root in (config.get('external_drivers') or [])[:64]:
+            try:
+                if not isinstance(root,str) or not Path(root).is_absolute():continue
+                for part in Path(root).parts[-4:]:hint(part)
+                manifest=Path(root)/'driver.vrdrivermanifest'
+                if not manifest.is_file() or manifest.stat().st_size>65536:continue
+                name=json.loads(manifest.read_text()).get('name')
+                if safe(name) and name!='frame_finger_correction':registered.add(name)
+            except (OSError,ValueError,AttributeError):continue
+        with (Path(config['log'][0])/'vrserver.txt').open('rb') as f:
+            # Only scan a bounded log prefix and tail for startup lines.
+            data=f.read(1024*1024)
+            size=os.fstat(f.fileno()).st_size
+            if size>len(data):
+                f.seek(max(len(data),size-1024*1024))
+                data+=b'\n'+f.read(1024*1024)
+        for line in data.decode(errors='replace').splitlines():
+            if 'Loaded server driver ' in line:hint(line.split('Loaded server driver ',1)[1])
+        loaded=set(re.findall(r'Loaded server driver ([A-Za-z0-9][A-Za-z0-9_.-]{0,63}) \(IServerTrackedDeviceProvider_',data.decode(errors='replace')))
+        loaded-=set(('cv','deckard','frame_hmd','frame_controller','frame_finger_correction','htc','prism','oculus','indexcontroller','indexhmd'))
+    except (OSError,ValueError,TypeError,IndexError,KeyError,AttributeError):pass
+    try:
+        source=STATE/'input-owners.txt'
+        if source.is_file() and not source.is_symlink() and source.stat().st_size<=512 and -1<=time.time()-source.stat().st_mtime<6:
+            pid,*items=source.read_text().splitlines()
+            if pid.isdecimal() and (Path('/proc')/pid/'comm').read_text().strip()=='vrserver':
+                for item in items:
+                    kind,_,name=item.partition(' ')
+                    if kind in ('button','scalar','skeleton') and safe(name):owners[kind]=name
+    except (ValueError,OSError):pass
+    return dict(registered=sorted(registered)[:24],loaded=sorted(loaded)[:24],owners=owners,hints=sorted(hints))
+
+def input_details():
+    # Diagnostic only. Never infer a controller collision from silent sensors.
+    def recent(name,limit):
+        p=STATE/name
+        try:
+            if p.is_file() and not p.is_symlink() and p.stat().st_size<=4096 and -1<=time.time()-p.stat().st_mtime<limit:
+                return p.read_text(encoding='utf8',errors='replace')
+        except OSError:pass
+        return ''
+    stage=recent('compat-status.txt',4).split()
+    if len(stage)==4 and stage[0]=='FRAME_COMPAT_STATUS_1':
+        states={'waiting':'waiting','structurally_compatible':'ready','observing':'observing',
+                'verified':'verified','active':'active','rejected':'rejected','restore_failed':'restore','stopped':'stopped'}
+        if stage[2] in states:trace('route-'+states[stage[2]])
+    status=recent('curl-status.txt',3)
+    if not status:
+        trace('caps-stale')
+        return
+    flags=status.split()
+    trace('caps-state',int('linked=true' in flags)+2*int('live=true' in flags)+4*int('refs_ready=true' in flags))
+    for side in ('left','right'):
+        group=re.search(r'\b'+side+r'_caps=\[([^\]]{0,1500})\]',status)
+        if not group:continue
+        channels=('trigger','grip','ring','pinky','bumper','thumbrest','thumbstick','system')
+        registered=sampled=0
+        for name,v in re.findall(r'(?:^| )([a-z]+)=(-?\d+\.\d+)/\d+',group[1]):
+            if name not in channels:continue
+            bit=1<<channels.index(name)
+            registered|=bit
+            if 0<=float(v)<=1:sampled|=bit
+        trace('caps-'+side,registered,sampled)
+
 def reference_details():
+    input_details()
     # Only copy fixed-format records, never terminal output or hand data.
     path=STATE/'reference-status.txt'
     try:
@@ -260,6 +345,11 @@ def reference_details():
         flags=(STATE/'curl-status.txt').read_text().split()
         for flag in flags:
             if re.fullmatch(r'smoothing=(?:[0-9]{1,2}|100)',flag):trace('smoothing',int(flag.split('=')[1]))
+        for token in flags:
+            match=re.fullmatch(r'auto_native_L_R=(-1|[0-9]|1[0-5]),(-1|[0-9]|1[0-5])',token)
+            if match:
+                for side,mask in zip(('left','right'),match.groups()):
+                    if mask!='-1':trace('auto-'+side,int(mask))
         if 'native4=true' in flags:trace('input-native')
         elif 'native4=false' in flags:trace('input-caps')
     except OSError:pass
@@ -370,7 +460,7 @@ def unregister():
 
 PROJECT = 'WhitefoxQAQ/frame-finger-tuning'
 CALIBRATION = ('preferences.txt','language.txt','dynamic-baselines.txt','thumb-space.txt',
-               'thumb-calibration.txt','finger-separation.txt','smoothing.txt','spread.txt')
+               'thumb-calibration.txt','finger-separation.txt','smoothing.txt','spread.txt','spread-deadzone.txt','spread-mode.txt')
 RECEIPT = 'calibration-owner.json'
 
 def calibration_hashes():
@@ -415,6 +505,10 @@ def settings_plan():
     if 'preferences.txt' in keep and not valid_profile((STATE/'preferences.txt').read_bytes()):
         keep.remove('preferences.txt')
         trace('profile-reset')
+    if 'spread-mode.txt' in keep and (STATE/'spread-mode.txt').read_bytes().strip() not in (b'0',b'1',b'2'):
+        keep.remove('spread-mode.txt')
+    if 'spread-deadzone.txt' in keep and (STATE/'spread-deadzone.txt').read_bytes().strip() not in (b'0', b'1'):
+        keep.remove('spread-deadzone.txt')
     for key in ('smoothing.txt','spread.txt'):
         if key in keep and not re.fullmatch(rb'(?:[0-9]{1,2}|100)',(STATE/key).read_bytes().strip()):
             keep.remove(key)
@@ -668,6 +762,7 @@ def main():
             sys.exit(10)
         if reference_details():print('参考姿态暂不可用。先使用原生手骨，调校应用运行时将自动重试。')
         return
+    action=None
     try:
         action,allow,digest_arg=sys.argv[1:]
         reply=manage(action,allow=='confirmed',digest_arg)
@@ -678,5 +773,8 @@ def main():
     except Exception as err:
         trace('manager',getattr(err,'errno',None) or 1,0,'os' if isinstance(err,OSError) else 'invalid')
         reply={'error':'invalid'}
+    if action in ('query','inspect','install'):
+        try:reply['drivers']=driver_diagnostics()
+        except Exception:pass
     print(json.dumps(reply,separators=(',',':')))
 if __name__=='__main__':main()
