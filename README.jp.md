@@ -2,7 +2,9 @@
 
 [English](README.md) · [简体中文](README.zh.md) · **日本語**
 
-[Windows x64 版 v1.1.0 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[Windows x64 版 v1.1.0 をダウンロード](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [リリース一覧](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [ビルドの検証](#github-actions-ビルドの検証)
+
+[![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
 
 Steam Frame 純正コントローラーの静電容量センサーを使い、両手の指を滑らかに曲げ伸ばしできるようにします。ヘッドセット内で 10 本の指を調整できます。単体で遊ぶ場合も、Steam Link 経由で手の骨格入力に対応した PCVR ゲームを遊ぶ場合も使用できます。
 
@@ -104,6 +106,21 @@ OpenVR が InvalidHandle を返した場合、ヘッドセット内の SteamVR �
 
 - 手が動かない場合は両コントローラーを起動し、パネルを閉じて同期を確認します。不具合の報告には「実行ログ」の要約とバージョン、モード、再現手順を添えてください。パスワードやペアリング情報の共有は避けてください。
 - 無効化しても調整結果とペアリングは残ります。アンインストールすると両側のドライバー登録、この PC のペアリング、選択したアドレスの資格情報を削除し、この派生版の調整値のみ保持します。ヘッドセットの SteamVR が再起動します。PC 側も起動中なら再起動してください。ヘッドセット側の削除は他の PC にも影響します。
+
+## GitHub Actions ビルドの検証
+
+GitHub にログインし、`main` で成功した[公開ビルド](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)を開きます。**Artifacts** の **FrameFingerTuning-Windows-x64** をダウンロードし、ZIP を展開してください。[ワークフロー](.github/workflows/build.yml)は Linux ARM64 でヘッドセット用ファイルを作成し、Windows でハッシュを確認してからインストーラーをビルドし、テストします。PR では証明を発行しません。
+
+展開先で次のコマンドを実行し、EXE の SHA-256 を実行結果の概要と同梱のファイルで照合します。2 行目にはログイン済みの [GitHub CLI](https://cli.github.com/) が必要です。表示されたコミットがビルドのものと一致することを確認してください。別のバージョンではファイル名を変更してください。
+
+```powershell
+Get-FileHash .\FrameFingerTuning-1.1.0.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.0.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+**build-provenance** には EXE と ARM64 アーカイブの署名付き証明が含まれています。後で検証できるよう、ファイルと一緒に保存できます。
+
+従来の v1.1.0 リリースはこの仕組みの導入前に公開されたため、付属のチェックサムをご利用ください。[ビルドの証明](https://github.com/WhitefoxQAQ/frame-finger-tuning/attestations)はソースとワークフローを確認するものです。Windows のコード署名や Defender の判定を保証するものではありません。
 
 ## ビルドとテスト
 

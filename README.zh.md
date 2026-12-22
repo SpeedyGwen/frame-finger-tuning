@@ -2,7 +2,9 @@
 
 [English](README.md) · **简体中文** · [日本語](README.jp.md)
 
-[下载 Windows x64 单文件版 v1.1.0](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[下载 Windows x64 单文件版 v1.1.0](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [版本记录](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [验证构建来源](#验证-github-actions-构建来源)
+
+[![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
 
 通过 Steam Frame 原装手柄的电容信号控制十指连续弯曲。你可以在头显里校准，用于一体机游戏，也可以通过 Steam Link 将手骨同步到支持骨骼输入的 PCVR 游戏。
 
@@ -106,6 +108,21 @@ OpenVR 返回 InvalidHandle 时，安装程序会尝试从头显自带的 SteamV
 
 - 没有数据时请唤醒手柄、收起面板、确认同步已启用。反馈问题可复制「执行日志」摘要，说明版本、模式和复现步骤。不要上传原始日志、密码或配对文件。
 - 「一键禁用」保留配对和校准，「一键启用」恢复使用。「一键卸载」移除双端驱动注册、本机配对及所选地址凭据，仅保留本项目的头显校准。头显 SteamVR 会重启，电脑 SteamVR 如在运行也需重启。卸载头显驱动会影响连接该设备的其他电脑。
+
+## 验证 GitHub Actions 构建来源
+
+打开 `main` 分支上成功的[公开构建](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)，登录 GitHub，在 **Artifacts** 下下载 **FrameFingerTuning-Windows-x64** 并解压。[构建流程](.github/workflows/build.yml)在 Linux ARM64 上编译头显组件，传到 Windows 后校验摘要，再构建和测试单文件安装包。PR 构建不生成来源证明。
+
+在解压目录运行以下命令，将 EXE 的 SHA-256 与构建摘要及压缩包内的校验文件比对。第二条命令需安装并登录 [GitHub CLI](https://cli.github.com/)。请核对验证结果中的源码提交与构建页面一致。其他版本请替换文件名。
+
+```powershell
+Get-FileHash .\FrameFingerTuning-1.1.0.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.0.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+**build-provenance** 包含 EXE 和 ARM64 压缩包的签名证明，可与文件一起保存，便于日后验证。
+
+原 v1.1.0 Release 安装包在引入此流程之前发布，请使用该版本随附的校验值。[来源证明](https://github.com/WhitefoxQAQ/frame-finger-tuning/attestations)可核对源码和工作流，不能代替 Windows 代码签名，也不保证 Defender 的检测结果。
 
 ## 构建和测试
 

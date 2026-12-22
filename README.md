@@ -2,7 +2,9 @@
 
 **English** · [简体中文](README.zh.md) · [日本語](README.jp.md)
 
-[Download v1.1.0 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases)
+[Download v1.1.0 for Windows x64](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases/download/v1.1.0/FrameFingerTuning-1.1.0.exe) · [Releases](https://github.com/WhitefoxQAQ/frame-finger-tuning/releases) · [Verify a build](#verify-a-github-actions-build)
+
+[![Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain)
 
 Frame Finger Tuning turns capacitive input from the standard Steam Frame controllers into continuous finger curl. Calibrate all ten fingers inside the headset, then use the same hand poses in supported PCVR games over Steam Link. You can also use the headset on its own.
 
@@ -104,6 +106,21 @@ The app uses the available OpenVR interfaces and checks the live controller inpu
 
 - **No hand data?** Wake both controllers, hide the dashboards and check that sync is enabled. In **Activity log**, copy the session summary when reporting a problem. Include SteamVR versions, mode and steps to reproduce. Keep private logs and credentials out of issues.
 - **Disable / Enable** keeps pairing and calibration. **Uninstall** removes driver registrations, this PC's pairing and the selected saved login, retaining only this fork’s calibration. It restarts headset SteamVR. Restart PC SteamVR if it was running. Removing the headset driver affects every PC using it.
+
+## Verify a GitHub Actions build
+
+Open a successful [Public build](https://github.com/WhitefoxQAQ/frame-finger-tuning/actions/workflows/build.yml?query=branch%3Amain) on `main`. Sign in to GitHub, download **FrameFingerTuning-Windows-x64** under **Artifacts** and extract the ZIP. The [workflow](.github/workflows/build.yml) builds the headset archive on Linux ARM64, checks its digest on Windows, and tests the single-file installer. Pull requests run tests without creating attestations.
+
+Compare the EXE hash with the run summary and the included SHA-256 file. With [GitHub CLI](https://cli.github.com/) installed and signed in, run these commands in the extracted folder. Adjust the filename for other versions. Check the reported source commit against the run.
+
+```powershell
+Get-FileHash .\FrameFingerTuning-1.1.0.exe -Algorithm SHA256
+gh attestation verify .\FrameFingerTuning-1.1.0.exe --repo WhitefoxQAQ/frame-finger-tuning --signer-workflow WhitefoxQAQ/frame-finger-tuning/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+The **build-provenance** artifact contains the signed verification bundle for both the EXE and the ARM64 archive. You can keep it with the files for later verification.
+
+The original v1.1.0 Release EXE predates this workflow. Its checksum is separate. [Build attestations](https://github.com/WhitefoxQAQ/frame-finger-tuning/attestations) identify the source and workflow. They do not sign the app for Windows or guarantee malware detection results.
 
 ## Build and test
 
